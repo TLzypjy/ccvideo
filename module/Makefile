@@ -1,6 +1,6 @@
 TARGET := iphone:clang:latest:14.0
-# 诊断版：不再主动 kill SpringBoard（避免安装动作本身触发启动期崩溃），只重启设置进程
-INSTALL_TARGET_PROCESSES = Preferences
+# v0.1.47: 恢复 SpringBoard 注入（播放控制视频背景需要 SB 侧 hook），装完自动 respring 使探测生效
+INSTALL_TARGET_PROCESSES = SpringBoard Preferences
 
 include $(THEOS)/makefiles/common.mk
 
@@ -13,8 +13,12 @@ CCVideo_FRAMEWORKS = UIKit AVFoundation PhotosUI CoreMedia
 CCVideo_PRIVATE_FRAMEWORKS = ControlCenterUIKit Preferences
 CCVideo_INSTALL_PATH = /Library/ControlCenter/Bundles/
 
-# v0.1.31 诊断版：移除注入 SpringBoard 的 CCVideoSBS tweak（排查 SpringBoard 安全模式）
-# 创建/删除模块的 bundle 同步改由设置页 CCVSyncPendingBundles 独立完成（此前实测已可用，
-# 且 deb 的 postinst 已把 ControlCenter/Bundles 放开为 0777，mobile 可写）。
-# 旧版残留的 CCVideoSBS.dylib/.plist 由 layout/DEBIAN/postinst 清理。
+# SpringBoard 助手 tweak（v0.1.47 恢复）：bundle 同步 + NowPlaying 模块视图探测
+TWEAK_NAME = CCVideoSBS
+CCVideoSBS_FILES = CCVideoSBS.m
+CCVideoSBS_CFLAGS = -fobjc-arc
+CCVideoSBS_FRAMEWORKS = Foundation UIKit
+CCVideoSBS_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
+
 include $(THEOS_MAKE_PATH)/bundle.mk
+include $(THEOS_MAKE_PATH)/tweak.mk
