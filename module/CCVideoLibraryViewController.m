@@ -79,7 +79,6 @@ static const char kCCVNameKey = 0;
     [flow setItemSize:CGSizeMake(iw, (iw - 12.0) + 56.0)];
     // 模块尺寸控件放视频上方（collection header，随内容滚动）
     [flow setHeaderReferenceSize:CGSizeMake([UIScreen mainScreen].bounds.size.width, 96)];
-    [_cv registerClass:[UICollectionReusableView class] forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"sz"];
 
     _cv = [[UICollectionView alloc] initWithFrame:[self.view bounds] collectionViewLayout:flow];
     [_cv setAutoresizingMask:UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight];
@@ -87,6 +86,8 @@ static const char kCCVNameKey = 0;
     [_cv setDataSource:self];
     [_cv setDelegate:self];
     [_cv registerClass:[UICollectionViewCell class] forCellWithReuseIdentifier:CCVCellID];
+    // header 注册必须在 _cv 创建之后（对 nil 注册是空操作，出队时会抛异常闪退）
+    [_cv registerClass:[UICollectionReusableView class] forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"sz"];
     _editLP = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressTapped:)];
     [_editLP setMinimumPressDuration:0.4];
     [_cv addGestureRecognizer:_editLP];
