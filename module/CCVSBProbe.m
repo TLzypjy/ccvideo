@@ -6,6 +6,22 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import "CCVideoPrefs.h"
+
+// 播放控制视频背景（CCVNPBackground.m 实现，v0.1.52）
+void CCVNPViewAttached(UIView *npView);
+void CCVNPViewDetached(UIView *npView);
+void CCVNPSettingsChanged(void);
+void CCVNPInstallLayoutHook(Class npClass);
+
+static void CCVNPDarwinCallback(CFNotificationCenterRef center, void *observer,
+                                CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CCVNPSettingsChanged();
+    });
+}
+
+static Class gNPViewClass = nil; // MRUNowPlayingView，懒查找
 
 #define CCV_PROBE_MAX_SEGMENTS 24
 static int gCCVProbeCount = 0;
@@ -111,6 +127,14 @@ static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
 - (void)ccv_didMoveToWindow {
     [self ccv_didMoveToWindow];
     @try {
+        // v0.1.52: 播放控制模块视图（MRUNowPlayingView）挂窗=铺视频背景并播放；
+        // 离窗=摘除计数归零后暂停存断点（关闭 CC 暂停、打开 CC 续播）
+        if (!gNPViewClass) gNPViewClass = NSClassFromString(@"MRUNowPlayingView");
+        if (gNPViewClass && [self isKindOfClass:gNPViewClass]) {
+            if (self.window) CCVNPViewAttached(self);
+            else CCVNPViewDetached(self);
+            return;
+        }
         if (!self.window) return;
         NSString *cls = NSStringFromClass([self class]);
         if (!CCVProbeNameInteresting(cls)) return;
@@ -183,6 +207,20 @@ __attribute__((constructor)) static void CCVBundleProbeInit(void) {
     } else {
         CCVProbeAppendLog(@"[bundle] 未找到 CCUIModuleCollectionView（布局 hook 跳过）\n");
     }
+
+    // v0.1.52: 播放控制模块视频背景——布局 hook + 设置变更监听
+    Class npCls = NSClassFromString(@"MRUNowPlayingView");
+    if (npCls) {
+        CCVNPInstallLayoutHook(npCls);
+    } else {
+        CCVProbeAppendLog(@"[bundle] 未找到 MRUNowPlayingView（背景 hook 跳过）\n");
+    }
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    NULL,
+                                    CCVNPDarwinCallback,
+                                    (__bridge CFStringRef)CCVDarwinSettingsChanged,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(90 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
