@@ -24,6 +24,8 @@ static const char kCCVNameKey = 0;
     NSIndexPath *_activeIp;
     CGFloat _preKbdOY;
     UIControl *_modeMenu; // 播放模式自定义下拉浮层（含遮罩）
+    UISlider *_sizeX, *_sizeY;   // 素材库头部模块尺寸滑杆（X=宽 Y=高，1~4）
+    UILabel *_sizeXVal, *_sizeYVal;
 }
 @end
 
@@ -75,6 +77,9 @@ static const char kCCVNameKey = 0;
     [flow setSectionInset:UIEdgeInsetsMake(14, 16, 70, 16)];
     CGFloat iw = ([UIScreen mainScreen].bounds.size.width - 32.0) / 3.0;
     [flow setItemSize:CGSizeMake(iw, (iw - 12.0) + 56.0)];
+    // 模块尺寸控件放视频上方（collection header，随内容滚动）
+    [flow setHeaderReferenceSize:CGSizeMake([UIScreen mainScreen].bounds.size.width, 96)];
+    [_cv registerClass:[UICollectionReusableView class] forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"sz"];
 
     _cv = [[UICollectionView alloc] initWithFrame:[self.view bounds] collectionViewLayout:flow];
     [_cv setAutoresizingMask:UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight];
@@ -110,6 +115,101 @@ static const char kCCVNameKey = 0;
         [fl setSectionInset:UIEdgeInsetsMake(14, 16, 70, 16)];
         [fl invalidateLayout];
     }
+    CGSize hs = [fl headerReferenceSize];
+    CGFloat hw = [_cv bounds].size.width;
+    if (hw > 1.0 && fabs(hs.width - hw) > 1.0) {
+        [fl setHeaderReferenceSize:CGSizeMake(hw, 96)];
+        [fl invalidateLayout];
+    }
+}
+
+// ---------- 素材库头部：模块尺寸（X/Y 滑杆，与设置页同一套键） ----------
+- (NSInteger)sizeValueForKey:(NSString *)key {
+    NSInteger v = [CCVPrefs() integerForKey:key];
+    if (v <= 0) v = 2;
+    return MIN(MAX(v, (NSInteger)1), (NSInteger)4);
+}
+
+- (UISlider *)sizeSliderWithTag:(NSInteger)tag frame:(CGRect)f {
+    UISlider *s = [[UISlider alloc] initWithFrame:f];
+    [s setMinimumValue:1.0];
+    [s setMaximumValue:4.0];
+    [s setContinuous:NO];
+    [s setTag:tag];
+    [s addTarget:self action:@selector(sizeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    return s;
+}
+
+- (UILabel *)sizeValLabelWithFrame:(CGRect)f {
+    UILabel *l = [[UILabel alloc] initWithFrame:f];
+    [l setFont:[UIFont boldSystemFontOfSize:14.0]];
+    [l setTextAlignment:NSTextAlignmentRight];
+    [l setTextColor:[UIColor colorWithWhite:0.2 alpha:1.0]];
+    return l;
+}
+
+- (void)sizeSliderChanged:(UISlider *)s {
+    NSInteger v = (NSInteger)(s.value + 0.5);
+    v = MIN(MAX(v, (NSInteger)1), (NSInteger)4);
+    [s setValue:(float)v animated:NO]; // 吸附到整数挡位
+    NSUInteger idx = [self index];
+    NSString *key, *other;
+    if (s.tag == 1) {
+        key = CCVKeyForModule(CCVKeyPortraitW, idx);
+        other = CCVKeyForModule(CCVKeyLandscapeW, idx);
+        if (_sizeXVal) [_sizeXVal setText:[NSString stringWithFormat:@"%ld", (long)v]];
+    } else {
+        key = CCVKeyForModule(CCVKeyPortraitH, idx);
+        other = CCVKeyForModule(CCVKeyLandscapeH, idx);
+        if (_sizeYVal) [_sizeYVal setText:[NSString stringWithFormat:@"%ld", (long)v]];
+    }
+    [CCVPrefs() setInteger:v forKey:key];
+    [CCVPrefs() setInteger:v forKey:other];
+    [CCVPrefs() synchronize];
+    CCVPostSizeChange();
+    CCVLog(@"size: 模块%lu %@=%ld", (unsigned long)idx, s.tag == 1 ? @"X" : @"Y", (long)v);
+}
+
+- (UICollectionReusableView *)collectionView:(UICollectionView *)cv viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)ip {
+    UICollectionReusableView *h = [cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"sz" forIndexPath:ip];
+    if (![h viewWithTag:800]) {
+        [h setBackgroundColor:[UIColor clearColor]];
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 6, h.bounds.size.width - 32, 84)];
+        [card setTag:800];
+        [card setBackgroundColor:[UIColor whiteColor]];
+        [[card layer] setCornerRadius:14.0];
+        card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [h addSubview:card];
+
+        UILabel *xl = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, 18, 28)];
+        [xl setText:@"X"]; [xl setFont:[UIFont boldSystemFontOfSize:14]]; [xl setTextColor:[UIColor colorWithWhite:0.3 alpha:1.0]];
+        [card addSubview:xl];
+        _sizeX = [self sizeSliderWithTag:1 frame:CGRectMake(40, 10, card.bounds.size.width - 104, 31)];
+        _sizeX.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [card addSubview:_sizeX];
+        _sizeXVal = [self sizeValLabelWithFrame:CGRectMake(card.bounds.size.width - 56, 6, 44, 28)];
+        _sizeXVal.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        [card addSubview:_sizeXVal];
+
+        UILabel *yl = [[UILabel alloc] initWithFrame:CGRectMake(14, 44, 18, 28)];
+        [yl setText:@"Y"]; [yl setFont:[UIFont boldSystemFontOfSize:14]]; [yl setTextColor:[UIColor colorWithWhite:0.3 alpha:1.0]];
+        [card addSubview:yl];
+        _sizeY = [self sizeSliderWithTag:2 frame:CGRectMake(40, 48, card.bounds.size.width - 104, 31)];
+        _sizeY.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [card addSubview:_sizeY];
+        _sizeYVal = [self sizeValLabelWithFrame:CGRectMake(card.bounds.size.width - 56, 44, 44, 28)];
+        _sizeYVal.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        [card addSubview:_sizeYVal];
+    }
+    // 复用/旋转后按当前模块同步值
+    NSUInteger idx = [self index];
+    NSInteger x = [self sizeValueForKey:CCVKeyForModule(CCVKeyPortraitW, idx)];
+    NSInteger y = [self sizeValueForKey:CCVKeyForModule(CCVKeyPortraitH, idx)];
+    [_sizeX setValue:(float)x animated:NO];
+    [_sizeY setValue:(float)y animated:NO];
+    [_sizeXVal setText:[NSString stringWithFormat:@"%ld", (long)x]];
+    [_sizeYVal setText:[NSString stringWithFormat:@"%ld", (long)y]];
+    return h;
 }
 
 - (void)reloadVideos {

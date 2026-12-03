@@ -344,14 +344,7 @@ static UITableView *CCVFindTableView(UIView *root) {
         [dm setProperty:[CCVDisplayModeCell class] forKey:@"cellClass"];
         [specs addObject:dm];
 
-        // 每个模块的尺寸设置内联在主页（模块 1 沿用原分组名，与旧版界面一致）
-        for (NSUInteger i = 1; i <= n; i++) {
-            PSSpecifier *g2 = [PSSpecifier preferenceSpecifierNamed:(i == 1 ? @"模块尺寸" : [NSString stringWithFormat:@"视频模块%lu 尺寸", (unsigned long)i])
-                    target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-            [specs addObject:g2];
-            [specs addObject:[self sliderForModule:i named:@"X" selBase:@"PortraitW" key:CCVKeyForModule(CCVKeyPortraitW, i) other:CCVKeyForModule(CCVKeyLandscapeW, i)]];
-            [specs addObject:[self sliderForModule:i named:@"Y" selBase:@"PortraitH" key:CCVKeyForModule(CCVKeyPortraitH, i) other:CCVKeyForModule(CCVKeyLandscapeH, i)]];
-        }
+        // 模块尺寸滑杆已移入各模块素材库页头部（v0.1.36），主页不再重复显示
 
         _specifiers = specs;
     }
