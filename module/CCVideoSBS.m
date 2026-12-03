@@ -88,16 +88,31 @@ static NSMutableSet *gCCVDumpedWins;   // 已 dump 过的 window（NSValue 指�
 
 static void CCVProbeAppendLog(NSString *text) {
     @try {
-        NSString *path = @"/var/mobile/Documents/CCVideo_np_probe.txt";
         NSFileManager *fm = [NSFileManager defaultManager];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-        if ([attrs fileSize] > 2 * 1024 * 1024) [fm removeItemAtPath:path error:nil];
-        if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
-        NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
-        if (!h) return;
-        [h seekToEndOfFile];
-        [h writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
-        [h closeFile];
+        // 主路径 Documents；SB 沙盒若拦截则退到 /var/mobile/Library/CCVideo（deb 已放开权限）
+        NSArray<NSString *> *candidates = @[
+            @"/var/mobile/Documents/CCVideo_np_probe.txt",
+            @"/var/mobile/Library/CCVideo/CCVideo_np_probe.txt",
+        ];
+        for (NSString *path in candidates) {
+            @try {
+                NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+                if ([attrs fileSize] > 2 * 1024 * 1024) [fm removeItemAtPath:path error:nil];
+                if (![fm fileExistsAtPath:path]) {
+                    if (![fm createFileAtPath:path contents:nil attributes:nil]) continue;
+                }
+                NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
+                if (!h) continue;
+                [h seekToEndOfFile];
+                [h writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+                [h closeFile];
+                NSLog(@"[CCVideoSBS] probe log written to %@", path);
+                return;
+            } @catch (NSException *e) {
+                NSLog(@"[CCVideoSBS] probe write %@ failed: %@", path, e);
+            }
+        }
+        NSLog(@"[CCVideoSBS] probe log ALL paths failed");
     } @catch (NSException *e) {
         NSLog(@"[CCVideoSBS] probe log write failed: %@", e);
     }
@@ -227,6 +242,9 @@ static void CCVSwizzleInstanceMethod(Class cls, SEL originalSelector, SEL swizzl
 }
 
 __attribute__((constructor)) static void CCVideoSBSInit(void) {
+    // v0.1.49: 注入标记——constructor 一执行就写一行，装完重启桌面即可确认注入是否生效
+    CCVProbeAppendLog([NSString stringWithFormat:@"[SBS] 注入成功 constructor %@ (%s)\n", [NSDate date], __TIME__]);
+
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     NULL,
                                     CCVSBNotifyCallback,
