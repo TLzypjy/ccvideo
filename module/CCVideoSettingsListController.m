@@ -439,7 +439,7 @@ static UITableView *CCVFindTableView(UIView *root) {
     [self.navigationController pushViewController:vc animated:YES];
 }
 
-// 播放控制行点击 -> 进入播放控制背景素材库（独立目录/键，无模块尺寸卡片）
+// 播放控制行点击 -> 进入播放控制素材库（与模块 1~8 共用素材，索引 9 键，无模块尺寸卡片）
 - (void)openNowPlaying:(PSSpecifier *)spec {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (now - self.ccvLastRowActionAt < 0.3) {

@@ -8,8 +8,6 @@ FOUNDATION_EXPORT NSString * const CCVBundleID;
 FOUNDATION_EXPORT NSString * const CCVLibraryRoot;   // /var/mobile/Library/CCVideo
 FOUNDATION_EXPORT NSString * const CCVVideoDir;      // .../Video
 FOUNDATION_EXPORT NSString * const CCVThumbDir;      // .../Thumb
-FOUNDATION_EXPORT NSString * const CCVNPVideoDir;    // .../NPVideo（播放控制背景素材，与普通模块分开）
-FOUNDATION_EXPORT NSString * const CCVNPThumbDir;    // .../NPThumb
 
 // 偏好键
 FOUNDATION_EXPORT NSString * const CCVKeySelectedVideo; // 选中的视频文件名

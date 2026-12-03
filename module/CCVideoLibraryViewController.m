@@ -154,18 +154,18 @@ static const char kCCVNameKey = 0;
 // ---------- 素材库头部：模块尺寸（X/Y 滑杆，与设置页同一套键） ----------
 // ---------- 播放控制素材库（nowPlaying=YES）上下文 ----------
 // 键：用模块索引 9（模块只有 1~8，不冲突），复用整套播放模式/选中列表接口
-// 目录：/var/mobile/Library/CCVideo/{NPVideo,NPThumb}，与普通模块素材分开
+// 目录：与模块 1~8 共用同一份素材库（用户要求素材共用，不重复存储）
 - (NSUInteger)prefIndex {
     return self.nowPlaying ? 9 : [self index];
 }
 - (NSString *)curVideoDir {
-    return self.nowPlaying ? CCVNPVideoDir : CCVVideoDir;
+    return CCVVideoDir;
 }
 - (NSString *)curThumbDir {
-    return self.nowPlaying ? CCVNPThumbDir : CCVThumbDir;
+    return CCVThumbDir;
 }
 - (NSArray<NSString *> *)curVideoNames {
-    return self.nowPlaying ? CCVVideoFileNamesInDir([self curVideoDir]) : CCVVideoFileNames();
+    return CCVVideoFileNames();
 }
 - (NSString *)videoPathFor:(NSString *)name {
     return [[self curVideoDir] stringByAppendingPathComponent:name];
