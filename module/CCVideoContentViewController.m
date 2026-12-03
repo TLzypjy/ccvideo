@@ -142,6 +142,19 @@ static void ccv_darwin_callback(CFNotificationCenterRef center, void *observer,
         _player = [[AVQueuePlayer alloc] init];
         _player.actionAtItemEnd = AVPlayerActionAtItemEndNone; // 由 AVPlayerLooper 无缝循环
         _player.muted = YES; // 固定静音
+        _player.allowsExternalPlayback = NO;
+        // v0.1.48 修：把 SpringBoard 进程的音频会话设为"混音"模式。
+        // 此前默认 category 激活后会打断正在放歌的 app（下拉 CC 歌暂停），
+        // 并把 SB 自己注册成媒体面板的 now playing（点播放键反而控制我们的视频）。
+        // ambient+mixWithOthers：不独占、不打断别人，静音视频也不会抢媒体面板。
+        @try {
+            AVAudioSession *session = [AVAudioSession sharedInstance];
+            [session setCategory:AVAudioSessionCategoryAmbient
+                         options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+            [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+        } @catch (NSException *e) {
+            CCVLog(@"audio session 设置失败: %@", e);
+        }
     }
     return _player;
 }

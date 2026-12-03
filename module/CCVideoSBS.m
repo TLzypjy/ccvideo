@@ -1,8 +1,9 @@
-// SpringBoard 侧助手（v0.1.47 恢复注入）：
+// SpringBoard 侧助手（v0.1.47 恢复注入，v0.1.48 探测增强）：
 // (1) 监听 Darwin 通知同步模块 bundle（原逻辑保留，与设置页 CCVSyncPendingBundles 幂等共存）
-// (2) NowPlaying 模块视图探测：swizzle UIViewController viewDidAppear:/viewDidLayoutSubviews，
-//     对类名命中的 VC dump 完整视图树到 /var/mobile/Documents/CCVideo_np_probe.txt，
-//     供实现"播放控制视频背景"前摸清控制中心模块的视图结构。
+// (2) NowPlaying 模块视图探测：
+//     v0.1.47 只 hook UIViewController 生命周期——实测没日志（播放控制模块是纯 UIView 组装，
+//     不走 VC 的 viewDidAppear）。v0.1.48 改为同时 hook UIView didMoveToWindow：
+//     类名命中的 view 一挂窗就延迟 dump 其整个 window 视图树，拿完整层级。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -79,17 +80,18 @@ static void CCVSBNotifyCallback(CFNotificationCenterRef center, void *observer,
     });
 }
 
-// ---------- NowPlaying 视图探测 ----------
-static int gCCVProbeCount = 0;   // 全局段数上限
-#define CCV_PROBE_MAX_SEGMENTS 24
-static const char kCCVProbedKey; // 每 VC 去重（关联对象）
+// ---------- NowPlaying 视图探测（v0.1.48：UIView + UIViewController 双 hook） ----------
+#define CCV_PROBE_MAX_SEGMENTS 12
+static int gCCVProbeCount = 0;
+static NSMutableSet *gCCVDumpedKeys;   // 按 "UIView:类名" / "VC:类名" 去重
+static NSMutableSet *gCCVDumpedWins;   // 已 dump 过的 window（NSValue 指针），防同窗重复刷爆
 
 static void CCVProbeAppendLog(NSString *text) {
     @try {
         NSString *path = @"/var/mobile/Documents/CCVideo_np_probe.txt";
         NSFileManager *fm = [NSFileManager defaultManager];
         NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-        if ([attrs fileSize] > 300 * 1024) [fm removeItemAtPath:path error:nil];
+        if ([attrs fileSize] > 2 * 1024 * 1024) [fm removeItemAtPath:path error:nil];
         if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
         NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
         if (!h) return;
@@ -102,7 +104,7 @@ static void CCVProbeAppendLog(NSString *text) {
 }
 
 static void CCVDumpView(UIView *v, int depth, NSMutableString *out) {
-    if (!v || depth > 14) return;
+    if (!v || depth > 18) return;
     NSMutableString *line = [NSMutableString string];
     for (int i = 0; i < depth; i++) [line appendString:@"| "];
     [line appendFormat:@"%@ frame=%@ hidden=%d alpha=%.2f layer=%@",
@@ -113,72 +115,98 @@ static void CCVDumpView(UIView *v, int depth, NSMutableString *out) {
         if (t.length) [line appendFormat:@" text=%@", t];
     } else if ([v isKindOfClass:[UIImageView class]]) {
         UIImage *img = [(UIImageView *)v image];
-        if (img) [line appendFormat:@" image=%@x%.0f", NSStringFromClass([img class]), img.size.width];
+        if (img) [line appendFormat:@" image=%.0fx%.0f", img.size.width, img.size.height];
     }
     [out appendFormat:@"%@\n", line];
     for (UIView *s in [v subviews]) CCVDumpView(s, depth + 1, out);
-    if (depth <= 2) {
-        // 顶层顺带列出独立子层（如直接挂在 layer 上的效果层）
-        for (CALayer *l in [v.layer sublayers]) {
-            if (![l isKindOfClass:[CALayer class]] || l.delegate) continue;
-            [out appendFormat:@"%@  [sublayer] %@ frame=%@\n",
-                [@"| " stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0],
-                NSStringFromClass([l class]), NSStringFromCGRect(l.frame)];
-        }
-    }
+}
+
+static void CCVProbeEnsureSets(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gCCVDumpedKeys = [NSMutableSet new];
+        gCCVDumpedWins = [NSMutableSet new];
+    });
+}
+
+static BOOL CCVProbeMarkKey(NSString *key) {
+    CCVProbeEnsureSets();
+    if ([gCCVDumpedKeys containsObject:key]) return NO;
+    [gCCVDumpedKeys addObject:key];
+    return YES;
 }
 
 static BOOL CCVProbeNameInteresting(NSString *cls) {
     if (!cls) return NO;
     return [cls containsString:@"NowPlaying"] || [cls containsString:@"NPB"]
         || [cls containsString:@"CCUIModule"] || [cls containsString:@"SBCC"]
-        || [cls containsString:@"ControlCenter"];
+        || [cls containsString:@"ControlCenter"] || [cls containsString:@"CCUI"];
 }
 
-static void CCVProbeCheck(id selfVC, NSString *phase) {
+// 统一入口：命中类 → 延迟 dump 其 window 全树（每个 window 只 dump 一次）
+static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
     @try {
-        UIViewController *vc = selfVC;
-        if (!vc || !vc.view) return;
-        if (objc_getAssociatedObject(vc, &kCCVProbedKey)) return; // 每个 VC 只 dump 一次
-        NSString *cls = NSStringFromClass([vc class]);
-        NSString *vcls = NSStringFromClass([vc.view class]);
-        if (!CCVProbeNameInteresting(cls) && !CCVProbeNameInteresting(vcls)) return;
-        objc_setAssociatedObject(vc, &kCCVProbedKey, @YES, OBJC_ASSOCIATION_RETAIN);
+        UIWindow *win = hitView.window;
+        if (!win) return;
+        NSString *key = [NSString stringWithFormat:@"%@:%@", kind, cls];
+        BOOL newKey = CCVProbeMarkKey(key);
+        NSValue *winKey = [NSValue valueWithNonretainedObject:win];
+        BOOL newWin = ![gCCVDumpedWins containsObject:winKey];
+        if (!newKey && !newWin) return;
+        [gCCVDumpedWins addObject:winKey];
         if (gCCVProbeCount >= CCV_PROBE_MAX_SEGMENTS) return;
-        // 延迟 dump：等一轮布局完成，frame 才有参考价值
+        int n = ++gCCVProbeCount;
+        CGRect hitFrame = hitView.frame;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             @try {
-                if (!vc.view.window) { // 已滑走就不 dump 了
-                    CCVProbeAppendLog([NSString stringWithFormat:@"[探测] %@ 转瞬即逝未入窗口\n", cls]);
+                if (![win isKeyWindow] && win.window == nil) {
+                    CCVProbeAppendLog([NSString stringWithFormat:@"[探测#%d] %@ 转瞬即逝 window 已销毁\n", n, cls]);
                     return;
                 }
-                gCCVProbeCount++;
                 NSMutableString *out = [NSMutableString stringWithFormat:
-                    @"\n===== 探测#%d %@ (%s) =====\nVC=%@ view=%@ vcFrame=%@\n",
-                    gCCVProbeCount, phase, __TIME__, cls, vcls,
-                    NSStringFromCGRect(vc.view.frame)];
-                CCVDumpView(vc.view, 0, out);
+                    @"\n===== 探测#%d %s 触发:%@(%@) 视图frame=%@ =====\n",
+                    n, __TIME__, kind, cls, NSStringFromCGRect(hitFrame)];
+                CCVDumpView(win, 0, out);
                 CCVProbeAppendLog(out);
             } @catch (NSException *e) {
                 CCVProbeAppendLog([NSString stringWithFormat:@"[探测异常] %@\n", e]);
             }
         });
     } @catch (NSException *e) {
-        NSLog(@"[CCVideoSBS] probe check failed: %@", e);
+        NSLog(@"[CCVideoSBS] probe schedule failed: %@", e);
     }
 }
 
+// UIView hook：播放控制模块是纯 UIView 组装，挂窗时机是唯一可靠入口
+@interface UIView (CCVProbe)
+@end
+@implementation UIView (CCVProbe)
+- (void)ccv_didMoveToWindow {
+    [self ccv_didMoveToWindow];
+    @try {
+        if (!self.window) return;
+        NSString *cls = NSStringFromClass([self class]);
+        if (!CCVProbeNameInteresting(cls)) return;
+        CCVProbeSchedule(self, @"UIView", cls);
+    } @catch (NSException *e) {
+        NSLog(@"[CCVideoSBS] probe view failed: %@", e);
+    }
+}
+@end
+
+// UIViewController hook 保留（万一某些模块走 VC）
 @interface UIViewController (CCVProbe)
 @end
 @implementation UIViewController (CCVProbe)
 - (void)ccv_viewDidAppear:(BOOL)animated {
     [self ccv_viewDidAppear:animated];
-    CCVProbeCheck(self, @"viewDidAppear");
-}
-- (void)ccv_viewDidLayoutSubviews {
-    [self ccv_viewDidLayoutSubviews];
-    CCVProbeCheck(self, @"layout");
+    @try {
+        if (!self.view) return;
+        NSString *cls = NSStringFromClass([self class]);
+        if (!CCVProbeNameInteresting(cls)) return;
+        CCVProbeSchedule(self.view, @"VC", cls);
+    } @catch (NSException *e) {}
 }
 @end
 
@@ -211,18 +239,19 @@ __attribute__((constructor)) static void CCVideoSBSInit(void) {
         CCVSBNotifyCallback(NULL, NULL, NULL, NULL, NULL);
     });
 
-    // 视图探测 swizzle
+    // 视图探测 swizzle（UIView 为主、VC 为辅）
+    CCVSwizzleInstanceMethod([UIView class],
+                             @selector(didMoveToWindow), @selector(ccv_didMoveToWindow));
     CCVSwizzleInstanceMethod([UIViewController class],
                              @selector(viewDidAppear:), @selector(ccv_viewDidAppear:));
-    CCVSwizzleInstanceMethod([UIViewController class],
-                             @selector(viewDidLayoutSubviews), @selector(ccv_viewDidLayoutSubviews));
 
-    // 兜底说明：90 秒后仍未命中任何类，写一条"注入可能未生效"提示
+    // 兜底说明：90 秒后未命中任何类，写提示（注入未生效 / 未下拉 CC / 无媒体在播）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(90 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (gCCVProbeCount == 0) {
-            CCVProbeAppendLog(@"\n[兜底] 注入后 90 秒内未命中任何 NowPlaying/CCUIModule 类："
-                               @"请确认已下拉控制中心且当前有媒体在播放（播放控制模块才会出现）。\n");
+        CCVProbeEnsureSets();
+        if (gCCVDumpedKeys.count == 0) {
+            CCVProbeAppendLog(@"\n[兜底] 注入后 90 秒内未命中任何 NowPlaying/CCUI 类："
+                               @"请确认已下拉控制中心且当前有媒体在播放。\n");
         }
     });
 }
