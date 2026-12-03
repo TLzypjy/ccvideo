@@ -124,6 +124,17 @@ static const char kCCVNameKey = 0;
         [fl setHeaderReferenceSize:CGSizeMake(hw, 114)];
         [fl invalidateLayout];
     }
+    // "模块尺寸"标题对齐顶部导航标题的实际中心（titleView 被左右按钮挤偏，不在屏幕正中）
+    UILabel *st = (UILabel *)[_cv viewWithTag:801];
+    UIView *nav = [[self navigationItem] titleView];
+    if (st && nav && [nav window] && [st superview]) {
+        CGRect nr = [nav convertRect:nav.bounds toView:[st superview]];
+        if (nr.size.width > 1.0) {
+            CGRect f = [st frame];
+            f.origin.x = nr.origin.x + nr.size.width / 2.0 - f.size.width / 2.0;
+            [st setFrame:f];
+        }
+    }
 }
 
 // ---------- 素材库头部：模块尺寸（X/Y 滑杆，与设置页同一套键） ----------
@@ -146,15 +157,15 @@ static const char kCCVNameKey = 0;
     return s;
 }
 
-// 4 个挡位刻度（叠在轨道正中的深灰小竖点，两端内缩对齐轨道端点）
+// 4 个挡位刻度（叠在轨道正中的深灰小竖点，左右两个紧贴轨道两端）
 - (UIView *)sizeTicksForSliderFrame:(CGRect)f {
     UIView *v = [[UIView alloc] initWithFrame:f];
     [v setUserInteractionEnabled:NO];
-    CGFloat pad = 16.0; // 与轨道端点对齐（thumb 半径附近）
-    CGFloat span = f.size.width - pad * 2.0;
+    CGFloat w = f.size.width;
     CGFloat cy = f.size.height / 2.0;
     for (NSInteger i = 0; i < 4; i++) {
-        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(pad + span * i / 3.0 - 1.5, cy - 4.0, 3, 8)];
+        CGFloat cx = 1.5 + (w - 3.0) * i / 3.0; // 首尾刻度中心贴轨道两端点
+        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(cx - 1.5, cy - 4.0, 3, 8)];
         [[d layer] setCornerRadius:1.25];
         [d setBackgroundColor:[UIColor colorWithWhite:0.62 alpha:1.0]];
         [d setTag:100 + (NSInteger)i]; // 100..103，用于隐藏滑块所在挡位的刻度
