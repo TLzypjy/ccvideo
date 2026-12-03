@@ -8,6 +8,8 @@ FOUNDATION_EXPORT NSString * const CCVBundleID;
 FOUNDATION_EXPORT NSString * const CCVLibraryRoot;   // /var/mobile/Library/CCVideo
 FOUNDATION_EXPORT NSString * const CCVVideoDir;      // .../Video
 FOUNDATION_EXPORT NSString * const CCVThumbDir;      // .../Thumb
+FOUNDATION_EXPORT NSString * const CCVNPVideoDir;    // .../NPVideo（播放控制背景素材，与普通模块分开）
+FOUNDATION_EXPORT NSString * const CCVNPThumbDir;    // .../NPThumb
 
 // 偏好键
 FOUNDATION_EXPORT NSString * const CCVKeySelectedVideo; // 选中的视频文件名
@@ -59,6 +61,7 @@ NSString *CCVJBRootForProcess(void);                     // 当前进程的 jbro
 
 NSString *CCVSelectedVideoName(void);  // 模块 1 便捷（可能为空）
 NSArray<NSString *> *CCVVideoFileNames(void); // 排序后的视频文件名列表
+NSArray<NSString *> *CCVVideoFileNamesInDir(NSString *dir); // 指定目录版（播放控制素材库用）
 NSString *CCVThumbPathForVideoName(NSString *videoName);
 NSString *CCVVideoPathForName(NSString *name);
 void CCVClampSize(NSUInteger *w, NSUInteger *h); // 限制在 1..4，0 归 2

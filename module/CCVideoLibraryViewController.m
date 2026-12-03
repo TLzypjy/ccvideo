@@ -38,7 +38,7 @@ static const char kCCVNameKey = 0;
     UIView *tv = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 280, 38)];
     UILabel *l1 = [[UILabel alloc] initWithFrame:CGRectMake(0, 1, 280, 19)];
     [l1 setTag:990];
-    [l1 setText:[NSString stringWithFormat:@"视频模块%lu", (unsigned long)[self index]]];
+    [l1 setText:[self curBarTitle]];
     [l1 setTextAlignment:NSTextAlignmentCenter];
     [l1 setFont:[UIFont systemFontOfSize:16.0]];
     [l1 setTextColor:[UIColor colorWithWhite:0.0 alpha:1.0]];
@@ -64,9 +64,9 @@ static const char kCCVNameKey = 0;
 - (void)viewDidLoad {
     [super viewDidLoad];
     CCVLog(@"Library viewDidLoad v0.1.30；模块%lu 当前模式%ld 随机列表%lu 顺序列表%lu",
-           (unsigned long)[self index], (long)CCVPlayModeForModule([self index]),
-           (unsigned long)[CCVSelectedListForModule([self index], 1) count],
-           (unsigned long)[CCVSelectedListForModule([self index], 2) count]);
+           (unsigned long)[self prefIndex], (long)CCVPlayModeForModule([self prefIndex]),
+           (unsigned long)[CCVSelectedListForModule([self prefIndex], 1) count],
+           (unsigned long)[CCVSelectedListForModule([self prefIndex], 2) count]);
     [self buildBarTitleView];
     [self.navigationItem setLeftBarButtonItem:[[UIBarButtonItem alloc] initWithTitle:@"关闭"
         style:UIBarButtonItemStylePlain target:self action:@selector(closeTapped)]];
@@ -80,7 +80,7 @@ static const char kCCVNameKey = 0;
     CGFloat iw = ([UIScreen mainScreen].bounds.size.width - 32.0) / 3.0;
     [flow setItemSize:CGSizeMake(iw, (iw - 12.0) + 56.0)];
     // 模块尺寸控件放视频上方（collection header，随内容滚动）
-    [flow setHeaderReferenceSize:CGSizeMake([UIScreen mainScreen].bounds.size.width, 114)];
+    [flow setHeaderReferenceSize:CGSizeMake([UIScreen mainScreen].bounds.size.width, self.nowPlaying ? 0 : 114)];
 
     _cv = [[UICollectionView alloc] initWithFrame:[self.view bounds] collectionViewLayout:flow];
     [_cv setAutoresizingMask:UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight];
@@ -144,7 +144,7 @@ static const char kCCVNameKey = 0;
     }
     CGSize hs = [fl headerReferenceSize];
     CGFloat hw = [_cv bounds].size.width;
-    if (hw > 1.0 && fabs(hs.width - hw) > 1.0) {
+    if (!self.nowPlaying && hw > 1.0 && fabs(hs.width - hw) > 1.0) {
         [fl setHeaderReferenceSize:CGSizeMake(hw, 114)];
         [fl invalidateLayout];
     }
@@ -152,6 +152,31 @@ static const char kCCVNameKey = 0;
 }
 
 // ---------- 素材库头部：模块尺寸（X/Y 滑杆，与设置页同一套键） ----------
+// ---------- 播放控制素材库（nowPlaying=YES）上下文 ----------
+// 键：用模块索引 9（模块只有 1~8，不冲突），复用整套播放模式/选中列表接口
+// 目录：/var/mobile/Library/CCVideo/{NPVideo,NPThumb}，与普通模块素材分开
+- (NSUInteger)prefIndex {
+    return self.nowPlaying ? 9 : [self index];
+}
+- (NSString *)curVideoDir {
+    return self.nowPlaying ? CCVNPVideoDir : CCVVideoDir;
+}
+- (NSString *)curThumbDir {
+    return self.nowPlaying ? CCVNPThumbDir : CCVThumbDir;
+}
+- (NSArray<NSString *> *)curVideoNames {
+    return self.nowPlaying ? CCVVideoFileNamesInDir([self curVideoDir]) : CCVVideoFileNames();
+}
+- (NSString *)videoPathFor:(NSString *)name {
+    return [[self curVideoDir] stringByAppendingPathComponent:name];
+}
+- (NSString *)thumbPathFor:(NSString *)name {
+    return [[[self curThumbDir] stringByAppendingPathComponent:name.stringByDeletingPathExtension] stringByAppendingPathExtension:@"png"];
+}
+- (NSString *)curBarTitle {
+    return self.nowPlaying ? @"播放控制" : [NSString stringWithFormat:@"视频模块%lu", (unsigned long)[self index]];
+}
+
 - (NSInteger)sizeValueForKey:(NSString *)key {
     NSInteger v = [CCVPrefs() integerForKey:key];
     if (v <= 0) v = 2;
@@ -238,6 +263,11 @@ static const char kCCVNameKey = 0;
 
 - (UICollectionReusableView *)collectionView:(UICollectionView *)cv viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)ip {
     UICollectionReusableView *h = [cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"sz" forIndexPath:ip];
+    if (self.nowPlaying) {
+        // 播放控制素材库：无模块尺寸卡片，空 header（高度 0）
+        for (UIView *sub in [h subviews]) [sub removeFromSuperview];
+        return h;
+    }
     if (![h viewWithTag:800]) {
         [h setBackgroundColor:[UIColor clearColor]];
         // 组标题在白卡片外面，居中（与顶部导航标题对齐）
@@ -301,11 +331,11 @@ static const char kCCVNameKey = 0;
 }
 
 - (void)reloadVideos {
-    _videos = CCVVideoFileNames();
-    NSArray *raw = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:CCVVideoDir error:nil];
-    CCVLog(@"library: reloadVideos 显示=%lu 目录原始=%lu (%@)",
-           (unsigned long)[_videos count], (unsigned long)[raw count], raw);
-    [self setBarTitle:[NSString stringWithFormat:@"视频模块%lu", (unsigned long)[self index]]];
+    _videos = [self curVideoNames];
+    NSArray *raw = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self curVideoDir] error:nil];
+    CCVLog(@"library: reloadVideos 显示=%lu 目录原始=%lu (%@) nowPlaying=%d",
+           (unsigned long)[_videos count], (unsigned long)[raw count], raw, self.nowPlaying ? 1 : 0);
+    [self setBarTitle:[self curBarTitle]];
     [_cv reloadData];
 }
 
@@ -346,7 +376,7 @@ static const char kCCVNameKey = 0;
     _editMode = NO;
     [_editLP setEnabled:YES];
     [self setupRightButtons];
-    [self setBarTitle:[NSString stringWithFormat:@"视频模块%lu", (unsigned long)[self index]]];
+    [self setBarTitle:[self curBarTitle]];
     [_cv reloadData];
 }
 
@@ -399,7 +429,7 @@ static const char kCCVNameKey = 0;
     [[card layer] setCornerRadius:14.0];
 
     UIImage *thumb = nil;
-    NSString *thumbPath = CCVThumbPathForVideoName(name);
+    NSString *thumbPath = [self thumbPathFor:name];
     if ([[NSFileManager defaultManager] fileExistsAtPath:thumbPath]) {
         thumb = [UIImage imageWithContentsOfFile:thumbPath];
     } else {
@@ -471,9 +501,9 @@ static const char kCCVNameKey = 0;
 
     // 选中圆点（编辑态隐藏）：固定模式=蓝点单选，随机/顺序=绿点多选（再点一次取消）
     if (!_editMode) {
-        NSInteger mode = CCVPlayModeForModule([self index]);
-        BOOL on = (mode == 0) ? [CCVSelectedVideoNameForModule([self index]) isEqualToString:name]
-                              : CCVListContainsVideo(name, [self index], mode);
+        NSInteger mode = CCVPlayModeForModule([self prefIndex]);
+        BOOL on = (mode == 0) ? [CCVSelectedVideoNameForModule([self prefIndex]) isEqualToString:name]
+                              : CCVListContainsVideo(name, [self prefIndex], mode);
         UIColor *onColor = (mode == 0) ? [UIColor systemBlueColor] : [UIColor systemGreenColor];
         UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(6 + cardW / 2 - 9, imgH + 33, 18, 18)];
         [[dot layer] setCornerRadius:9.0];
@@ -500,7 +530,7 @@ static const char kCCVNameKey = 0;
 
 - (void)selectVideoNamed:(NSString *)name {
     if (!name || _editMode) return;
-    NSUInteger idx = [self index];
+    NSUInteger idx = [self prefIndex];
     NSInteger mode = CCVPlayModeForModule(idx);
     if (mode == 0) {
         // 固定：单选，覆盖旧值
@@ -641,16 +671,16 @@ static const char kCCVNameKey = 0;
     if ([newNameFull isEqualToString:old]) return;
 
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *src = CCVVideoPathForName(old);
-    NSString *dst = [CCVVideoDir stringByAppendingPathComponent:newNameFull];
+    NSString *src = [self videoPathFor:old];
+    NSString *dst = [[self curVideoDir] stringByAppendingPathComponent:newNameFull];
     if ([fm fileExistsAtPath:dst]) { [self showAlert:@"已存在同名素材" title:@"改名失败"]; return; }
     if (![fm moveItemAtPath:src toPath:dst error:nil]) { [self showAlert:@"文件移动失败" title:@"改名失败"]; return; }
 
-    NSString *oldThumb = CCVThumbPathForVideoName(old);
-    NSString *newThumb = CCVThumbPathForVideoName(newNameFull);
+    NSString *oldThumb = [self thumbPathFor:old];
+    NSString *newThumb = [self thumbPathFor:newNameFull];
     if ([fm fileExistsAtPath:oldThumb]) [fm moveItemAtPath:oldThumb toPath:newThumb error:nil];
-    if ([CCVSelectedVideoNameForModule([self index]) isEqualToString:old]) {
-        CCVSetSelectedVideo(newNameFull, [self index]);
+    if ([CCVSelectedVideoNameForModule([self prefIndex]) isEqualToString:old]) {
+        CCVSetSelectedVideo(newNameFull, [self prefIndex]);
         [CCVPrefs() synchronize];
         CCVPostDarwin(CCVDarwinSettingsChanged);
     }
@@ -668,10 +698,10 @@ static const char kCCVNameKey = 0;
         message:@"删除该视频素材？" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         NSFileManager *fm = [NSFileManager defaultManager];
-        [fm removeItemAtPath:CCVVideoPathForName(name) error:nil];
-        [fm removeItemAtPath:CCVThumbPathForVideoName(name) error:nil];
-        if ([CCVSelectedVideoNameForModule([self index]) isEqualToString:name]) {
-            CCVSetSelectedVideo(@"", [self index]);
+        [fm removeItemAtPath:[self videoPathFor:name] error:nil];
+        [fm removeItemAtPath:[self thumbPathFor:name] error:nil];
+        if ([CCVSelectedVideoNameForModule([self prefIndex]) isEqualToString:name]) {
+            CCVSetSelectedVideo(@"", [self prefIndex]);
             [CCVPrefs() synchronize];
             CCVPostDarwin(CCVDarwinSettingsChanged);
         }
@@ -696,7 +726,7 @@ static const char kCCVNameKey = 0;
     }
     UIBarButtonItem *importItem = [[UIBarButtonItem alloc] initWithTitle:@"导入"
         style:UIBarButtonItemStylePlain target:self action:@selector(importTapped)];
-    NSInteger mode = CCVPlayModeForModule([self index]);
+    NSInteger mode = CCVPlayModeForModule([self prefIndex]);
     NSString *label = @[@"固定▾", @"随机▾", @"顺序▾"][mode];
     UIBarButtonItem *modeItem = [[UIBarButtonItem alloc] initWithTitle:label
         style:UIBarButtonItemStylePlain target:self action:@selector(modeButtonTapped:)];
@@ -727,7 +757,7 @@ static const char kCCVNameKey = 0;
         if ([barView isKindOfClass:[UIView class]]) anchor = barView;
     } @catch (NSException *e) { anchor = nil; }
 
-    NSInteger cur = CCVPlayModeForModule([self index]);
+    NSInteger cur = CCVPlayModeForModule([self prefIndex]);
 
     // 挂到 window：坐标系即屏幕，不会被导航栏裁剪，也不会被 self.view 的偏移顶到状态栏
     UIView *hostView = [self view].window ?: [self view];
@@ -821,7 +851,7 @@ static const char kCCVNameKey = 0;
 }
 
 - (void)setPlayMode:(NSInteger)mode {
-    NSUInteger idx = [self index];
+    NSUInteger idx = [self prefIndex];
     NSInteger old = CCVPlayModeForModule(idx);
     if (old == mode) return;
     CCVLog(@"playmode: 模块%lu %ld -> %ld", (unsigned long)idx, (long)old, (long)mode);
@@ -932,8 +962,8 @@ static const char kCCVNameKey = 0;
     for (int i = 0; i < 100; i++) {
         NSString *candidate = (i == 0) ? [NSString stringWithFormat:@"%@.%@", base, ext]
                                        : [NSString stringWithFormat:@"%@ (%d).%@", base, i, ext];
-        if (![fm fileExistsAtPath:[CCVVideoDir stringByAppendingPathComponent:candidate]]) {
-            dest = [CCVVideoDir stringByAppendingPathComponent:candidate];
+        if (![fm fileExistsAtPath:[[self curVideoDir] stringByAppendingPathComponent:candidate]]) {
+            dest = [[self curVideoDir] stringByAppendingPathComponent:candidate];
             break;
         }
     }
@@ -953,14 +983,14 @@ static const char kCCVNameKey = 0;
     if (img) {
         UIImage *thumb = [UIImage imageWithCGImage:img];
         CGImageRelease(img);
-        [UIImagePNGRepresentation(thumb) writeToFile:CCVThumbPathForVideoName(dest.lastPathComponent) atomically:YES];
+        [UIImagePNGRepresentation(thumb) writeToFile:[self thumbPathFor:dest.lastPathComponent] atomically:YES];
     }
     return YES;
 }
 
 - (void)generateThumbnailFor:(NSString *)name {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-        NSString *path = CCVVideoPathForName(name);
+        NSString *path = [self videoPathFor:name];
         if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
         AVAssetImageGenerator *gen = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
@@ -970,7 +1000,7 @@ static const char kCCVNameKey = 0;
         if (img) {
             UIImage *thumb = [UIImage imageWithCGImage:img];
             CGImageRelease(img);
-            [UIImagePNGRepresentation(thumb) writeToFile:CCVThumbPathForVideoName(name) atomically:YES];
+            [UIImagePNGRepresentation(thumb) writeToFile:[self thumbPathFor:name] atomically:YES];
             dispatch_async(dispatch_get_main_queue(), ^{ [_cv reloadData]; });
         }
     });

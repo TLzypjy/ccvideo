@@ -5,6 +5,8 @@ NSString * const CCVBundleID = @"com.wuba.ccvideo";
 NSString * const CCVLibraryRoot = @"/var/mobile/Library/CCVideo";
 NSString * const CCVVideoDir = @"/var/mobile/Library/CCVideo/Video";
 NSString * const CCVThumbDir = @"/var/mobile/Library/CCVideo/Thumb";
+NSString * const CCVNPVideoDir = @"/var/mobile/Library/CCVideo/NPVideo";
+NSString * const CCVNPThumbDir = @"/var/mobile/Library/CCVideo/NPThumb";
 
 NSString * const CCVKeySelectedVideo = @"selectedVideo";
 NSString * const CCVKeyPortraitW = @"portraitW";
@@ -73,7 +75,7 @@ void CCVLog(NSString *fmt, ...) {
 
 void CCVEnsureDirs(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *path in @[CCVLibraryRoot, CCVVideoDir, CCVThumbDir]) {
+    for (NSString *path in @[CCVLibraryRoot, CCVVideoDir, CCVThumbDir, CCVNPVideoDir, CCVNPThumbDir]) {
         if (![fm fileExistsAtPath:path]) {
             [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
         }
@@ -263,8 +265,12 @@ NSString *CCVSelectedVideoName(void) {
 }
 
 NSArray<NSString *> *CCVVideoFileNames(void) {
+    return CCVVideoFileNamesInDir(CCVVideoDir);
+}
+
+NSArray<NSString *> *CCVVideoFileNamesInDir(NSString *dir) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray *items = [fm contentsOfDirectoryAtPath:CCVVideoDir error:nil] ?: @[];
+    NSArray *items = [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[];
     // 素材库目录只放视频，不再按扩展名过滤（以前只认 mp4/mov/m4v，其他扩展名会"文件在但永不显示"）
     NSMutableArray *files = [NSMutableArray array];
     for (NSString *name in items) {

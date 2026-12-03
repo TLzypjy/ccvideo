@@ -172,6 +172,12 @@
         } else {
             CCVLog(@"rowTapped: target 不响应 createModule:，忽略");
         }
+    } else if ([[spec propertyForKey:@"isNowPlaying"] boolValue]) {
+        if ([target respondsToSelector:@selector(openNowPlaying:)]) {
+            [target performSelector:@selector(openNowPlaying:) withObject:spec];
+        } else {
+            CCVLog(@"rowTapped: target 不响应 openNowPlaying:，忽略");
+        }
     } else if ([spec propertyForKey:@"moduleIndex"]) {
         if ([target respondsToSelector:@selector(openModule:)]) {
             [target performSelector:@selector(openModule:) withObject:spec];
@@ -344,6 +350,18 @@ static UITableView *CCVFindTableView(UIView *root) {
         [dm setProperty:[CCVDisplayModeCell class] forKey:@"cellClass"];
         [specs addObject:dm];
 
+        // 系统模块：给系统自带控制中心模块加视频背景（v0.1.44）
+        PSSpecifier *gSys = [PSSpecifier preferenceSpecifierNamed:@"系统模块"
+                target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
+        [gSys setProperty:@"给系统自带的控制中心模块设置视频背景。点击行进入素材库，导入并选择要作为背景的视频。" forKey:@"footerText"];
+        [specs addObject:gSys];
+        PSSpecifier *np = [PSSpecifier preferenceSpecifierNamed:@"播放控制"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [np setProperty:@YES forKey:@"isNowPlaying"];
+        [np setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        np.buttonAction = @selector(openNowPlaying:);
+        [specs addObject:np];
+
         // 模块尺寸滑杆已移入各模块素材库页头部（v0.1.36），主页不再重复显示
 
         _specifiers = specs;
@@ -392,6 +410,11 @@ static UITableView *CCVFindTableView(UIView *root) {
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
         return;
     }
+    if (spec && [[spec propertyForKey:@"isNowPlaying"] boolValue]) {
+        [self openNowPlaying:spec];
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        return;
+    }
     [super tableView:tableView didSelectRowAtIndexPath:indexPath];
 }
 
@@ -414,6 +437,25 @@ static UITableView *CCVFindTableView(UIView *root) {
     CCVideoLibraryViewController *vc = [[CCVideoLibraryViewController alloc] init];
     vc.moduleIndex = idx;
     [self.navigationController pushViewController:vc animated:YES];
+}
+
+// 播放控制行点击 -> 进入播放控制背景素材库（独立目录/键，无模块尺寸卡片）
+- (void)openNowPlaying:(PSSpecifier *)spec {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - self.ccvLastRowActionAt < 0.3) {
+        CCVLog(@"openNowPlaying: 0.3s 内已触发过行动作，忽略重复触发");
+        return;
+    }
+    self.ccvLastRowActionAt = now;
+    if ([self.navigationController.topViewController isKindOfClass:[CCVideoLibraryViewController class]]) {
+        CCVLog(@"openNowPlaying: 素材库已在栈顶，跳过");
+        return;
+    }
+    CCVideoLibraryViewController *vc = [[CCVideoLibraryViewController alloc] init];
+    vc.moduleIndex = 0;
+    vc.nowPlaying = YES;
+    [self.navigationController pushViewController:vc animated:YES];
+    CCVLog(@"openNowPlaying: 已进入播放控制素材库");
 }
 
 // ---------- 左滑删除（系统原生 trailingSwipeActions，状态由表格管理，reload 后不失效） ----------
