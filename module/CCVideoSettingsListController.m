@@ -292,6 +292,9 @@ static UITableView *CCVFindTableView(UIView *root) {
         if ([[spec propertyForKey:@"isCreate"] boolValue]) {
             CCVLog(@"fallbackTap: 命中创建模块 (%ld,%ld)", (long)ip.section, (long)ip.row);
             [self createModule:spec];
+        } else if ([[spec propertyForKey:@"isNowPlaying"] boolValue]) {
+            CCVLog(@"fallbackTap: 命中播放控制 (%ld,%ld)", (long)ip.section, (long)ip.row);
+            [self openNowPlaying:spec];
         } else if ([spec propertyForKey:@"moduleIndex"]) {
             CCVLog(@"fallbackTap: 命中 %@ (%ld,%ld)", spec.name ?: @"nil", (long)ip.section, (long)ip.row);
             [self openModule:spec];
