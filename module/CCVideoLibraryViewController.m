@@ -138,23 +138,24 @@ static const char kCCVNameKey = 0;
     [s setMaximumValue:4.0];
     [s setContinuous:YES]; // 拖动过程实时吸附挡位（与设置页分段滑杆一致）
     [s setTag:tag];
+    // 与设置页分段滑杆同款：整条浅灰轨道 + 白色大圆滑块
+    [s setMinimumTrackTintColor:[UIColor colorWithWhite:0.76 alpha:1.0]];
+    [s setMaximumTrackTintColor:[UIColor colorWithWhite:0.76 alpha:1.0]];
     [s addTarget:self action:@selector(sizeSliderChanged:) forControlEvents:UIControlEventValueChanged];
     return s;
 }
 
-// 4 个挡位刻度点（叠在滑杆轨道正中，小圆点，与设置页分段滑杆视觉一致）
+// 4 个挡位刻度（叠在轨道正中的深灰小方块，与设置页分段滑杆视觉一致）
 - (UIView *)sizeTicksForSliderFrame:(CGRect)f {
     UIView *v = [[UIView alloc] initWithFrame:f];
     [v setUserInteractionEnabled:NO];
-    CGFloat pad = 14.0; // 轨道两端避开滑块半径
+    CGFloat pad = 12.0; // 轨道两端避开滑块半径
     CGFloat span = f.size.width - pad * 2.0;
     CGFloat cy = f.size.height / 2.0;
     for (NSInteger i = 0; i < 4; i++) {
-        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(pad + span * i / 3.0 - 1.5, cy - 1.5, 3, 3)];
+        UIView *d = [[UIView alloc] initWithFrame:CGRectMake(pad + span * i / 3.0 - 2.0, cy - 5.0, 4, 10)];
         [[d layer] setCornerRadius:1.5];
-        [d setBackgroundColor:[UIColor colorWithWhite:0.80 alpha:1.0]];
-        [[d layer] setBorderColor:[UIColor whiteColor].CGColor];
-        [[d layer] setBorderWidth:0.5];
+        [d setBackgroundColor:[UIColor colorWithWhite:0.62 alpha:1.0]];
         [v addSubview:d];
     }
     return v;
@@ -162,9 +163,9 @@ static const char kCCVNameKey = 0;
 
 - (UILabel *)sizeValLabelWithFrame:(CGRect)f {
     UILabel *l = [[UILabel alloc] initWithFrame:f];
-    [l setFont:[UIFont boldSystemFontOfSize:14.0]];
+    [l setFont:[UIFont systemFontOfSize:15.0]];
     [l setTextAlignment:NSTextAlignmentRight];
-    [l setTextColor:[UIColor colorWithWhite:0.2 alpha:1.0]];
+    [l setTextColor:[UIColor colorWithWhite:0.75 alpha:1.0]];
     return l;
 }
 
@@ -183,11 +184,11 @@ static const char kCCVNameKey = 0;
     if (s.tag == 1) {
         key = CCVKeyForModule(CCVKeyPortraitW, idx);
         other = CCVKeyForModule(CCVKeyLandscapeW, idx);
-        if (_sizeXVal) [_sizeXVal setText:[NSString stringWithFormat:@"%ld", (long)v]];
+        if (_sizeXVal) [_sizeXVal setText:[NSString stringWithFormat:@"%.2f", (double)v]];
     } else {
         key = CCVKeyForModule(CCVKeyPortraitH, idx);
         other = CCVKeyForModule(CCVKeyLandscapeH, idx);
-        if (_sizeYVal) [_sizeYVal setText:[NSString stringWithFormat:@"%ld", (long)v]];
+        if (_sizeYVal) [_sizeYVal setText:[NSString stringWithFormat:@"%.2f", (double)v]];
     }
     [CCVPrefs() setInteger:v forKey:key];
     [CCVPrefs() setInteger:v forKey:other];
@@ -200,12 +201,13 @@ static const char kCCVNameKey = 0;
     UICollectionReusableView *h = [cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"sz" forIndexPath:ip];
     if (![h viewWithTag:800]) {
         [h setBackgroundColor:[UIColor clearColor]];
-        // 组标题在白卡片外面（与设置页组头一致）
-        UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 2, 200, 20)];
+        // 组标题在白卡片外面，居中（与设置页"视频模块N 尺寸"一致）
+        UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 2, h.bounds.size.width, 22)];
         [title setTag:801];
-        [title setText:@"模块大小"];
-        [title setFont:[UIFont systemFontOfSize:13.0]];
-        [title setTextColor:[UIColor colorWithWhite:0.45 alpha:1.0]];
+        [title setTextAlignment:NSTextAlignmentCenter];
+        [title setText:[NSString stringWithFormat:@"视频模块%lu 尺寸", (unsigned long)[self index]]];
+        [title setFont:[UIFont boldSystemFontOfSize:15.0]];
+        [title setTextColor:[UIColor colorWithWhite:0.25 alpha:1.0]];
         title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [h addSubview:title];
 
@@ -250,8 +252,8 @@ static const char kCCVNameKey = 0;
     [_sizeX setValue:(float)x animated:NO];
     [_sizeY setValue:(float)y animated:NO];
     _lastTickX = x; _lastTickY = y;
-    [_sizeXVal setText:[NSString stringWithFormat:@"%ld", (long)x]];
-    [_sizeYVal setText:[NSString stringWithFormat:@"%ld", (long)y]];
+    [_sizeXVal setText:[NSString stringWithFormat:@"%.2f", (double)x]];
+    [_sizeYVal setText:[NSString stringWithFormat:@"%.2f", (double)y]];
     return h;
 }
 
