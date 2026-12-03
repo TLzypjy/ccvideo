@@ -106,6 +106,30 @@ static const char kCCVNameKey = 0;
     [self reloadVideos];
 }
 
+// "模块尺寸"标题对齐顶部导航标题的实际中心（titleView 被左右按钮挤偏，不在屏幕正中）
+- (void)alignSizeTitle {
+    UILabel *st = (UILabel *)[_cv viewWithTag:801];
+    UIView *nav = [[self navigationItem] titleView];
+    if (!st || !nav || ![nav window] || ![st window]) return;
+    UIView *host = [st superview];
+    CGRect nr = [nav convertRect:nav.bounds toView:host];
+    if (nr.size.width < 2.0) return;
+    CGRect f = [st frame];
+    CGFloat wantX = nr.origin.x + nr.size.width / 2.0 - f.size.width / 2.0;
+    if (fabs(f.origin.x - wantX) > 0.5) {
+        f.origin.x = wantX;
+        [st setFrame:f];
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 导航栏布局晚于首次视图布局，延迟重试确保拿到 titleView 最终位置
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self alignSizeTitle];
+    });
+}
+
 // 布局完成后强制 3 列（任何宽度下 item 精确 = 行宽/3）
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -124,17 +148,7 @@ static const char kCCVNameKey = 0;
         [fl setHeaderReferenceSize:CGSizeMake(hw, 114)];
         [fl invalidateLayout];
     }
-    // "模块尺寸"标题对齐顶部导航标题的实际中心（titleView 被左右按钮挤偏，不在屏幕正中）
-    UILabel *st = (UILabel *)[_cv viewWithTag:801];
-    UIView *nav = [[self navigationItem] titleView];
-    if (st && nav && [nav window] && [st superview]) {
-        CGRect nr = [nav convertRect:nav.bounds toView:[st superview]];
-        if (nr.size.width > 1.0) {
-            CGRect f = [st frame];
-            f.origin.x = nr.origin.x + nr.size.width / 2.0 - f.size.width / 2.0;
-            [st setFrame:f];
-        }
-    }
+    [self alignSizeTitle];
 }
 
 // ---------- 素材库头部：模块尺寸（X/Y 滑杆，与设置页同一套键） ----------
@@ -157,14 +171,16 @@ static const char kCCVNameKey = 0;
     return s;
 }
 
-// 4 个挡位刻度（叠在轨道正中的深灰小竖点，左右两个紧贴轨道两端）
-- (UIView *)sizeTicksForSliderFrame:(CGRect)f {
+// 4 个挡位刻度（叠在轨道正中的深灰小竖点，首尾两点精确压在轨道线的两端点上）
+- (UIView *)sizeTicksForSlider:(UISlider *)s frame:(CGRect)f {
     UIView *v = [[UIView alloc] initWithFrame:f];
     [v setUserInteractionEnabled:NO];
-    CGFloat w = f.size.width;
+    // 用系统返回的轨道真实区域定位（轨道线不是全宽，两端有 cap 内缩）
+    CGRect tr = [s trackRectForBounds:[s bounds]];
+    CGFloat tmin = tr.origin.x, tmax = tr.origin.x + tr.size.width;
     CGFloat cy = f.size.height / 2.0;
     for (NSInteger i = 0; i < 4; i++) {
-        CGFloat cx = 1.5 + (w - 3.0) * i / 3.0; // 首尾刻度中心贴轨道两端点
+        CGFloat cx = tmin + (tmax - tmin) * i / 3.0; // 首点中心=轨道左端点，尾点中心=轨道右端点
         UIView *d = [[UIView alloc] initWithFrame:CGRectMake(cx - 1.5, cy - 4.0, 3, 8)];
         [[d layer] setCornerRadius:1.25];
         [d setBackgroundColor:[UIColor colorWithWhite:0.62 alpha:1.0]];
@@ -248,7 +264,7 @@ static const char kCCVNameKey = 0;
         _sizeX = [self sizeSliderWithTag:1 frame:CGRectMake(40, 10, sw, 31)];
         _sizeX.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:_sizeX];
-        UIView *tx = [self sizeTicksForSliderFrame:CGRectMake(40, 10, sw, 31)];
+        UIView *tx = [self sizeTicksForSlider:_sizeX frame:CGRectMake(40, 10, sw, 31)];
         tx.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:tx];
         _ticksX = tx;
@@ -262,7 +278,7 @@ static const char kCCVNameKey = 0;
         _sizeY = [self sizeSliderWithTag:2 frame:CGRectMake(40, 46, sw, 31)];
         _sizeY.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:_sizeY];
-        UIView *ty = [self sizeTicksForSliderFrame:CGRectMake(40, 46, sw, 31)];
+        UIView *ty = [self sizeTicksForSlider:_sizeY frame:CGRectMake(40, 46, sw, 31)];
         ty.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:ty];
         _ticksY = ty;
