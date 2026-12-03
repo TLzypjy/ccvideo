@@ -150,7 +150,7 @@ static void ccv_darwin_callback(CFNotificationCenterRef center, void *observer,
         @try {
             AVAudioSession *session = [AVAudioSession sharedInstance];
             [session setCategory:AVAudioSessionCategoryAmbient
-                         options:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+                     withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
             [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
         } @catch (NSException *e) {
             CCVLog(@"audio session 设置失败: %@", e);
