@@ -7,7 +7,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-#define CCV_PROBE_MAX_SEGMENTS 12
+#define CCV_PROBE_MAX_SEGMENTS 24
 static int gCCVProbeCount = 0;
 static NSMutableSet *gCCVDumpedKeys;
 static NSMutableSet *gCCVDumpedWins;
@@ -94,8 +94,8 @@ static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
                        dispatch_get_main_queue(), ^{
             @try {
                 NSMutableString *out = [NSMutableString stringWithFormat:
-                    @"\n===== 探测#%d %s 触发:%@(%@) 视图frame=%@ =====\n",
-                    n, __TIME__, kind, cls, NSStringFromCGRect(hitFrame)];
+                    @"\n===== 探测#%d %@ 触发:%@(%@) 视图frame=%@ =====\n",
+                    n, [NSDate date], kind, cls, NSStringFromCGRect(hitFrame)];
                 CCVDumpView(win, 0, out);
                 CCVProbeAppendLog(out);
             } @catch (NSException *e) {
@@ -117,6 +117,22 @@ static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
         CCVProbeSchedule(self, @"UIView", cls);
     } @catch (NSException *e) {}
 }
+// v0.1.51: 模块集合视图布局 hook——CC 展开后模块列表变化（NowPlaying 模块出现/消失）
+// 时 dump 模块列表子树，不依赖模块类名（不管 NowPlaying 视图类叫什么都能抓到）
+static const char kCCVCollSigKey;
+- (void)ccv_collLayout {
+    [self ccv_collLayout];
+    @try {
+        if (!self.window || self.bounds.size.height <= 100) return; // 只看展开状态
+        // 用当前 cells 的类集合做签名：变化才 dump（避免每帧刷爆）
+        NSMutableString *sig = [NSMutableString string];
+        for (UIView *s in self.subviews) [sig appendFormat:@"%@,", NSStringFromClass([s class])];
+        NSString *last = objc_getAssociatedObject(self, &kCCVCollSigKey);
+        if ([sig isEqualToString:last]) return;
+        objc_setAssociatedObject(self, &kCCVCollSigKey, [sig copy], OBJC_ASSOCIATION_RETAIN);
+        CCVProbeSchedule(self, @"模块列表", [NSString stringWithFormat:@"CCUIModuleCollectionView[%@]", sig]);
+    } @catch (NSException *e) {}
+}
 @end
 
 @interface UIViewController (CCVBundleProbe)
@@ -133,8 +149,7 @@ static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
 }
 @end
 
-static void CCVSwizzleInstanceMethod(Class cls, SEL originalSelector, SEL swizzledSelector) {
-    Method originalMethod = class_getInstanceMethod(cls, originalSelector);
+static void CCVSwizzleInstanceMethod(Class cls, SEL originalSelector, SEL swizzledSelector) {    Method originalMethod = class_getInstanceMethod(cls, originalSelector);
     Method swizzledMethod = class_getInstanceMethod(cls, swizzledSelector);
     if (!originalMethod || !swizzledMethod) return;
     BOOL added = class_addMethod(cls, originalSelector,
@@ -161,6 +176,13 @@ __attribute__((constructor)) static void CCVBundleProbeInit(void) {
                              @selector(didMoveToWindow), @selector(ccv_didMoveToWindow));
     CCVSwizzleInstanceMethod([UIViewController class],
                              @selector(viewDidAppear:), @selector(ccv_viewDidAppear:));
+    // v0.1.51: 模块集合视图（运行时类，SB 进程内才存在）——展开面板的模块列表变化入口
+    Class collCls = NSClassFromString(@"CCUIModuleCollectionView");
+    if (collCls) {
+        CCVSwizzleInstanceMethod(collCls, @selector(layoutSubviews), @selector(ccv_collLayout));
+    } else {
+        CCVProbeAppendLog(@"[bundle] 未找到 CCUIModuleCollectionView（布局 hook 跳过）\n");
+    }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(90 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
