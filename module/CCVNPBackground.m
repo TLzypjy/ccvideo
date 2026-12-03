@@ -88,7 +88,7 @@ static NSArray<NSString *> *npCurrentVideoNames(void) {
             NSMutableArray *shuffled = [names mutableCopy];
             for (NSInteger i = (NSInteger)shuffled.count - 1; i > 0; i--) {
                 NSInteger j = arc4random_uniform((uint32_t)(i + 1));
-                [shuffled exchangeObjectsAtIndex:i withObjectAtIndex:j];
+                [shuffled exchangeObjectAtIndex:i withObjectAtIndex:j];
             }
             names = shuffled;
         }
@@ -191,7 +191,7 @@ static void npHandleItemEnd(NSNotification *n) {
                 NSMutableArray *shuffled = [names mutableCopy];
                 for (NSInteger i = (NSInteger)shuffled.count - 1; i > 0; i--) {
                     NSInteger j = arc4random_uniform((uint32_t)(i + 1));
-                    [shuffled exchangeObjectsAtIndex:i withObjectAtIndex:j];
+                    [shuffled exchangeObjectAtIndex:i withObjectAtIndex:j];
                 }
                 names = shuffled;
                 gNPPlayNames = names;
