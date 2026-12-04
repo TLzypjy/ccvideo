@@ -3,6 +3,12 @@
 #import "CCVideoLibraryViewController.h"
 #import "CCVideoSettingsListController.h" // CCVRowCell（主页验证过的统一行 cell）
 
+// iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
+// 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
+@interface UIDocumentPickerViewController (CCVLegacy)
+- (instancetype)initWithUTIs:(NSArray<NSString *> *)utis inMode:(NSInteger)mode;
+@end
+
 // ---------- 开关行 cell：标题 + UISwitch ----------
 // 跟 CCVDisplayModeCell/CCVRowCell 同一套做法：自己保存 specifier，不依赖基类复用刷新
 @interface CCVSwitchRowCell : PSTableCell
@@ -272,6 +278,9 @@
 // ---------- 主控制器 ----------
 @interface CCVNPSettingsListController () <UIGestureRecognizerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, assign) NSTimeInterval ccvLastRowActionAt;
+- (void)openLibrary:(PSSpecifier *)spec;
+- (void)openLayoutEditor:(PSSpecifier *)spec;
+- (void)openLyricsImport:(PSSpecifier *)spec;
 @end
 
 @implementation CCVNPSettingsListController
@@ -518,12 +527,6 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     [self.navigationController pushViewController:vc animated:YES];
     CCVLog(@"np-settings: 进入控件布局编辑 %@", vc.ctrlKey);
 }
-
-// iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
-// 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
-@interface UIDocumentPickerViewController (CCVLegacy)
-- (instancetype)initWithUTIs:(NSArray<NSString *> *)utis inMode:(NSInteger)mode;
-@end
 
 // 歌词文件导入（文档选择器，复制到 Lyrics 目录）
 - (void)openLyricsImport:(PSSpecifier *)spec {
