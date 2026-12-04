@@ -128,8 +128,145 @@
 
 @end
 
+// ---------- 滑杆行 cell：标题 + UISlider + 数值（控件布局/歌词设置用） ----------
+@interface CCVSliderRowCell : PSTableCell
+@property (nonatomic, strong) UILabel *rowTitle;
+@property (nonatomic, strong) UILabel *valueLabel;
+@property (nonatomic, strong) UISlider *slider;
+- (void)sliderValueChanged:(UISlider *)sl;
+@end
+
+@implementation CCVSliderRowCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier specifier:(PSSpecifier *)specifier {
+    if (self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier]) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.userInteractionEnabled = YES;
+        self.contentView.userInteractionEnabled = YES;
+        self.textLabel.text = @"";
+        self.textLabel.hidden = YES;
+
+        NSString *key = [specifier propertyForKey:@"npKey"];
+        double def = [[specifier propertyForKey:@"npDefault"] doubleValue];
+        id v = key.length ? [CCVPrefs() objectForKey:key] : nil;
+        double val = (v == nil) ? def : [v doubleValue];
+
+        _rowTitle = [[UILabel alloc] init];
+        _rowTitle.font = [UIFont systemFontOfSize:12];
+        _rowTitle.text = specifier.name ?: @"";
+        _rowTitle.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+            return t.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor whiteColor] : [UIColor colorWithWhite:0.1 alpha:1.0];
+        }];
+        _rowTitle.userInteractionEnabled = NO;
+        [self.contentView addSubview:_rowTitle];
+
+        _valueLabel = [[UILabel alloc] init];
+        _valueLabel.font = [UIFont systemFontOfSize:11];
+        _valueLabel.textAlignment = NSTextAlignmentRight;
+        _valueLabel.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+            return t.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithWhite:0.6 alpha:1.0] : [UIColor colorWithWhite:0.45 alpha:1.0];
+        }];
+        _valueLabel.userInteractionEnabled = NO;
+        [self.contentView addSubview:_valueLabel];
+
+        _slider = [[UISlider alloc] init];
+        _slider.minimumValue = [[specifier propertyForKey:@"npMin"] floatValue];
+        _slider.maximumValue = [[specifier propertyForKey:@"npMax"] floatValue];
+        _slider.continuous = YES;
+        _slider.value = (float)val;
+        _slider.tag = [[specifier propertyForKey:@"npTag"] integerValue]; // 回调区分键
+        if (specifier.target) {
+            [_slider addTarget:specifier.target action:@selector(npSliderChanged:)
+              forControlEvents:UIControlEventValueChanged];
+        }
+        [_slider addTarget:self action:@selector(sliderValueChanged:) forControlEvents:UIControlEventValueChanged];
+        [self.contentView addSubview:_slider];
+        [self sliderValueChanged:_slider];
+    }
+    return self;
+}
+
+// 数值标签跟手刷新（保存由 target 的 npSliderChanged 负责）
+- (void)sliderValueChanged:(UISlider *)sl {
+    self.valueLabel.text = [NSString stringWithFormat:self.fmt ?: @"%.2f", sl.value];
+}
+
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
+    [super refreshCellContentsWithSpecifier:specifier];
+    self.ccvSpec = specifier;
+    self.fmt = [specifier propertyForKey:@"npFmt"] ?: @"%.2f";
+    NSString *key = [specifier propertyForKey:@"npKey"];
+    double def = [[specifier propertyForKey:@"npDefault"] doubleValue];
+    id v = key.length ? [CCVPrefs() objectForKey:key] : nil;
+    self.slider.value = (float)((v == nil) ? def : [v doubleValue]);
+    self.slider.tag = [[specifier propertyForKey:@"npTag"] integerValue];
+    [self sliderValueChanged:self.slider];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat h = self.contentView.bounds.size.height;
+    _rowTitle.frame = CGRectMake(16, (h - 16) / 2, 92, 16);
+    _slider.frame = CGRectMake(112, (h - 31) / 2, w - 196, 31);
+    _valueLabel.frame = CGRectMake(w - 78, (h - 14) / 2, 62, 14);
+}
+
+@end
+
+// ---------- 控件布局编辑页（每个控件的 大小/X/Y 滑杆） ----------
+@interface CCVCtrlLayoutListController : PSListController
+@property (nonatomic, copy) NSString *ctrlKey; // Header/Transport/Time/Volume/Artwork
+@end
+
+@implementation CCVCtrlLayoutListController
+
+- (NSMutableArray *)specifiers {
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
+        PSSpecifier *g = [PSSpecifier preferenceSpecifierNamed:@""
+                target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
+        [g setProperty:@"大小为缩放倍数，位置为相对默认位置的偏移像素（上/左为负，下/右为正）。修改即时生效。" forKey:@"footerText"];
+        [specs addObject:g];
+
+        NSArray<NSString *> *names = @[@"大小", @"横向位置 X", @"纵向位置 Y"];
+        NSArray<NSString *> *suffixes = @[@"Scale", @"X", @"Y"];
+        NSArray<NSString *> *fmts = @[@"%.2f", @"%.0f", @"%.0f"];
+        NSArray *mins = @[@0.5, @(-100), @(-100)];
+        NSArray *maxs = @[@2.0, @100, @100];
+        NSArray *defs = @[@1.0, @0, @0];
+        for (NSUInteger i = 0; i < 3; i++) {
+            PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
+                    target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+            [row setProperty:[NSString stringWithFormat:@"NPLayout_%@_%@", self.ctrlKey, suffixes[i]] forKey:@"npKey"];
+            [row setProperty:mins[i] forKey:@"npMin"];
+            [row setProperty:maxs[i] forKey:@"npMax"];
+            [row setProperty:defs[i] forKey:@"npDefault"];
+            [row setProperty:fmts[i] forKey:@"npFmt"];
+            [row setProperty:@(i) forKey:@"npTag"];
+            [row setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+            [specs addObject:row];
+        }
+        _specifiers = specs;
+    }
+    return _specifiers;
+}
+
+- (void)npSliderChanged:(UISlider *)sl {
+    NSString *suffix = sl.tag == 0 ? @"Scale" : (sl.tag == 1 ? @"X" : @"Y");
+    if (!self.ctrlKey.length) self.ctrlKey = @"Header";
+    NSString *key = [NSString stringWithFormat:@"NPLayout_%@_%@", self.ctrlKey, suffix];
+    [CCVPrefs() setDouble:sl.value forKey:key];
+    [CCVPrefs() synchronize];
+    CCVPostDarwin(CCVDarwinSettingsChanged);
+}
+
+@end
+
 // ---------- 主控制器 ----------
-@interface CCVNPSettingsListController () <UIGestureRecognizerDelegate>
+@interface CCVNPSettingsListController () <UIGestureRecognizerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, assign) NSTimeInterval ccvLastRowActionAt;
 @end
 
@@ -172,6 +309,10 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         if (!spec) return;
         if ([[spec propertyForKey:@"isLibrary"] boolValue]) {
             [self openLibrary:spec];
+        } else if ([[spec propertyForKey:@"isLayoutCtrl"] boolValue]) {
+            [self openLayoutEditor:spec];
+        } else if ([[spec propertyForKey:@"isLyricsImport"] boolValue]) {
+            [self openLyricsImport:spec];
         }
     } @catch (NSException *e) {}
 }
@@ -208,6 +349,16 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     PSSpecifier *spec = [self ccvSpecifierAtIndexPath:indexPath];
     if (spec && [[spec propertyForKey:@"isLibrary"] boolValue]) {
         [self openLibrary:spec];
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        return;
+    }
+    if (spec && [[spec propertyForKey:@"isLayoutCtrl"] boolValue]) {
+        [self openLayoutEditor:spec];
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        return;
+    }
+    if (spec && [[spec propertyForKey:@"isLyricsImport"] boolValue]) {
+        [self openLyricsImport:spec];
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
         return;
     }
@@ -248,6 +399,23 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
             [specs addObject:row];
         }
 
+        // 控件布局（大小/位置）
+        PSSpecifier *gLayout = [PSSpecifier preferenceSpecifierNamed:@"控件布局"
+                target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
+        [gLayout setProperty:@"逐个调整控件的大小和位置，点击控件名进入编辑页。" forKey:@"footerText"];
+        [specs addObject:gLayout];
+        NSArray<NSString *> *layoutKeys = @[@"Header", @"Transport", @"Time", @"Volume", @"Artwork"];
+        for (NSUInteger i = 0; i < names.count; i++) {
+            PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
+                    target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+            [row setProperty:@YES forKey:@"isLayoutCtrl"];
+            [row setProperty:layoutKeys[i] forKey:@"ctrlKey"];
+            [row setProperty:names[i] forKey:@"ctrlName"];
+            [row setProperty:[CCVRowCell class] forKey:@"cellClass"];
+            row.buttonAction = @selector(openLayoutEditor:);
+            [specs addObject:row];
+        }
+
         // 显隐行为
         PSSpecifier *gBeh = [PSSpecifier preferenceSpecifierNamed:@"显隐行为"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
@@ -261,7 +429,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         // 歌词显示
         PSSpecifier *gLy = [PSSpecifier preferenceSpecifierNamed:@"歌词显示"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gLy setProperty:@"在视频背景上逐行显示当前播放歌曲的歌词。歌词文件导入与样式设置将在后续版本提供。" forKey:@"footerText"];
+        [gLy setProperty:@"在视频背景底部逐行显示当前播放歌曲的歌词（.lrc 格式）。歌词文件名需包含歌名，可含歌手，如\"歌名 - 歌手.lrc\"。" forKey:@"footerText"];
         [specs addObject:gLy];
         PSSpecifier *ly = [PSSpecifier preferenceSpecifierNamed:@"开启歌词"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
@@ -270,6 +438,32 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         [ly setProperty:@NO forKey:@"npDefault"];
         [ly setProperty:[CCVSwitchRowCell class] forKey:@"cellClass"];
         [specs addObject:ly];
+        PSSpecifier *lySize = [PSSpecifier preferenceSpecifierNamed:@"歌词字号"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [lySize setProperty:@"NPLyricsFontSize" forKey:@"npKey"];
+        [lySize setProperty:@(3) forKey:@"npTag"];
+        [lySize setProperty:@9 forKey:@"npMin"];
+        [lySize setProperty:@20 forKey:@"npMax"];
+        [lySize setProperty:@13 forKey:@"npDefault"];
+        [lySize setProperty:@"%.0f" forKey:@"npFmt"];
+        [lySize setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+        [specs addObject:lySize];
+        PSSpecifier *lyPos = [PSSpecifier preferenceSpecifierNamed:@"歌词位置"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [lyPos setProperty:@"NPLyricsOffset" forKey:@"npKey"];
+        [lyPos setProperty:@(4) forKey:@"npTag"];
+        [lyPos setProperty:@(-80) forKey:@"npMin"];
+        [lyPos setProperty:@40 forKey:@"npMax"];
+        [lyPos setProperty:@0 forKey:@"npDefault"];
+        [lyPos setProperty:@"%.0f" forKey:@"npFmt"];
+        [lyPos setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+        [specs addObject:lyPos];
+        PSSpecifier *lyImport = [PSSpecifier preferenceSpecifierNamed:@"导入歌词文件（.lrc）"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [lyImport setProperty:@YES forKey:@"isLyricsImport"];
+        [lyImport setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        lyImport.buttonAction = @selector(openLyricsImport:);
+        [specs addObject:lyImport];
 
         _specifiers = specs;
     }
@@ -293,6 +487,71 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     [CCVPrefs() synchronize];
     CCVLog(@"np-settings: NPControlsBehavior -> %ld", (long)seg.selectedSegmentIndex);
     CCVPostDarwin(CCVDarwinSettingsChanged);
+}
+
+// 歌词字号/位置滑杆回调（tag 3=字号 4=位置；0~2 属于布局编辑页）
+- (void)npSliderChanged:(UISlider *)sl {
+    NSString *key = nil;
+    if (sl.tag == 3) key = @"NPLyricsFontSize";
+    else if (sl.tag == 4) key = @"NPLyricsOffset";
+    else return;
+    [CCVPrefs() setDouble:sl.value forKey:key];
+    [CCVPrefs() synchronize];
+    CCVLog(@"np-settings: %@ -> %.1f", key, sl.value);
+    CCVPostDarwin(CCVDarwinSettingsChanged);
+}
+
+// 控件布局编辑入口
+- (void)openLayoutEditor:(PSSpecifier *)spec {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - last < 0.3) return;
+    last = now;
+    if ([self.navigationController.topViewController isKindOfClass:[CCVCtrlLayoutListController class]]) return;
+    CCVCtrlLayoutListController *vc = [[CCVCtrlLayoutListController alloc] init];
+    vc.ctrlKey = [spec propertyForKey:@"ctrlKey"] ?: @"Header";
+    vc.title = [spec propertyForKey:@"ctrlName"] ?: @"控件布局";
+    [self.navigationController pushViewController:vc animated:YES];
+    CCVLog(@"np-settings: 进入控件布局编辑 %@", vc.ctrlKey);
+}
+
+// 歌词文件导入（文档选择器，复制到 Lyrics 目录）
+- (void)openLyricsImport:(PSSpecifier *)spec {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - last < 0.5) return;
+    last = now;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UIDocumentPickerViewController *dp = [[UIDocumentPickerViewController alloc]
+        initWithUTIs:@[@"public.data", @"public.plain-text", @"public.text"]
+              inMode:UIDocumentPickerModeImport];
+#pragma clang diagnostic pop
+    dp.delegate = self;
+    dp.allowsMultipleSelection = YES;
+    [self presentViewController:dp animated:YES completion:nil];
+    CCVLog(@"np-settings: 打开歌词导入选择器");
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSInteger ok = 0, fail = 0;
+    for (NSURL *u in urls) {
+        @try {
+            NSString *name = u.lastPathComponent ?: @"";
+            if (!name.length) continue;
+            NSString *dst = [CCVLyricsDir stringByAppendingPathComponent:name];
+            BOOL acc = [u startAccessingSecurityScopedResource];
+            [fm removeItemAtPath:dst error:nil];
+            NSError *err = nil;
+            if ([fm copyItemAtPath:u.path toPath:dst error:&err]) ok++;
+            else { fail++; CCVLog(@"np-settings: 歌词导入失败 %@ %@", name, err); }
+            if (acc) [u stopAccessingSecurityScopedResource];
+        } @catch (NSException *e) {
+            fail++;
+        }
+    }
+    CCVLog(@"np-settings: 歌词导入完成 成功%ld 失败%ld", (long)ok, (long)fail);
 }
 
 // 素材库入口（防抖 + 栈顶去重，与主页 openNowPlaying 同一套）

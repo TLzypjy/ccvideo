@@ -13,6 +13,7 @@ void CCVNPViewAttached(UIView *npView);
 void CCVNPViewDetached(UIView *npView);
 void CCVNPSettingsChanged(void);
 void CCVNPInstallLayoutHook(Class npClass);
+void CCVNPInstallStripHook(Class stripClass); // v0.1.56 紧凑条控件显隐
 
 static void CCVNPDarwinCallback(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -285,6 +286,13 @@ __attribute__((constructor)) static void CCVBundleProbeInit(void) {
         CCVNPInstallLayoutHook(npCls);
     } else {
         CCVProbeAppendLog(@"[bundle] 未找到 MRUNowPlayingView（背景 hook 跳过）\n");
+    }
+    // v0.1.56: 紧凑条内容视图——歌名/封面显隐也生效
+    Class stripCls = NSClassFromString(@"MRUNowPlayingCellContentView");
+    if (stripCls) {
+        CCVNPInstallStripHook(stripCls);
+    } else {
+        CCVProbeAppendLog(@"[bundle] 未找到 MRUNowPlayingCellContentView（紧凑条 hook 跳过）\n");
     }
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     NULL,

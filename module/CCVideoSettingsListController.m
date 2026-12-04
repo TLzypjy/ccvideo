@@ -183,6 +183,18 @@
         } else {
             CCVLog(@"rowTapped: target 不响应 openLibrary:，忽略");
         }
+    } else if ([[spec propertyForKey:@"isLayoutCtrl"] boolValue]) {
+        if ([target respondsToSelector:@selector(openLayoutEditor:)]) {
+            [target performSelector:@selector(openLayoutEditor:) withObject:spec];
+        } else {
+            CCVLog(@"rowTapped: target 不响应 openLayoutEditor:，忽略");
+        }
+    } else if ([[spec propertyForKey:@"isLyricsImport"] boolValue]) {
+        if ([target respondsToSelector:@selector(openLyricsImport:)]) {
+            [target performSelector:@selector(openLyricsImport:) withObject:spec];
+        } else {
+            CCVLog(@"rowTapped: target 不响应 openLyricsImport:，忽略");
+        }
     } else if ([spec propertyForKey:@"moduleIndex"]) {
         if ([target respondsToSelector:@selector(openModule:)]) {
             [target performSelector:@selector(openModule:) withObject:spec];

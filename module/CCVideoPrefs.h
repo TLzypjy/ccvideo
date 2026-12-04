@@ -8,6 +8,7 @@ FOUNDATION_EXPORT NSString * const CCVBundleID;
 FOUNDATION_EXPORT NSString * const CCVLibraryRoot;   // /var/mobile/Library/CCVideo
 FOUNDATION_EXPORT NSString * const CCVVideoDir;      // .../Video
 FOUNDATION_EXPORT NSString * const CCVThumbDir;      // .../Thumb
+FOUNDATION_EXPORT NSString * const CCVLyricsDir;     // .../Lyrics（播放控制歌词 .lrc 文件）
 
 // 偏好键
 FOUNDATION_EXPORT NSString * const CCVKeySelectedVideo; // 选中的视频文件名

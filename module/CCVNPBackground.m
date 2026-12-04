@@ -14,6 +14,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
 #import "CCVideoPrefs.h"
 
 #define NP_MODULE_INDEX 9 // 模块只有 1~8，9 不冲突（素材库 nowPlaying 同款）
@@ -21,12 +22,42 @@
 static AVQueuePlayer *gNPPlayer = nil;
 static AVPlayerLooper *gNPLooper = nil;
 static NSHashTable *gNPViews = nil; // 已铺层的 MRUNowPlayingView（weak，不延长生命周期）
+static NSHashTable *gNPStripViews = nil; // 紧凑条 MRUNowPlayingCellContentView（只做控件显隐）
 static NSArray<NSString *> *gNPPlayNames = nil;
 static BOOL gNPWantsPlaying = NO;  // 任一实例挂窗=YES，全部离窗=NO
 static id gNPItemEndObserver = nil;
 static id gNPFailObserver = nil;
 static const char kNPLayerAddedKey;
 static const char kNPLayerObjKey;
+static const char kNPTapKey;
+static const char kNPLyricKey;
+
+// ---------- v0.1.56 控件显隐/布局/歌词（配置缓存，轮询定时器每秒刷新） ----------
+// 控件索引：0 歌名 / 1 播放键 / 2 进度 / 3 音量 / 4 封面
+static NSString * const npCtrlKeys[5] = {@"Header", @"Transport", @"Time", @"Volume", @"Artwork"};
+static NSString * const npShowKeys[5] = {@"NPShowHeader", @"NPShowTransport", @"NPShowTime",
+                                         @"NPShowVolume", @"NPShowArtwork"};
+static BOOL    cfgShow[5] = {YES, YES, YES, YES, YES};
+static double  cfgScale[5] = {1, 1, 1, 1, 1};
+static double  cfgX[5]     = {0, 0, 0, 0, 0};
+static double  cfgY[5]     = {0, 0, 0, 0, 0};
+static NSInteger cfgBehavior = 0;    // 0 跟播放显隐 / 1 始终显示
+static BOOL    cfgLyricOn = NO;
+static double  cfgLyricSize = 13;
+static double  cfgLyricY = 0;
+static NSTimeInterval npPeekUntil = 0; // 点击临时显示截止时刻
+static dispatch_source_t gNPPollTimer = nil;
+
+// 媒体状态（MediaRemote 私有框架，dlsym 弱依赖，SB 进程里系统自己也在用）
+static BOOL gNPPlaying = NO;
+static NSString *gNPTitle = @"", *gNPArtist = @"";
+static double gNPElapsed = 0, gNPRate = 0, gNPElapsedAt = 0;
+static void (*npMRGetPlaying)(dispatch_queue_t, void (^)(BOOL)) = NULL;
+static void (*npMRGetInfo)(dispatch_queue_t, void (^)(CFDictionaryRef)) = NULL;
+
+// 歌词缓存
+static NSString *gNPLyricPath = nil;
+static NSArray *gNPLyricLines = nil; // @[ @[秒, 文本], ... ] 按时间升序
 
 static NSString *npKey(NSString *base) { return CCVKeyForModule(base, NP_MODULE_INDEX); }
 
@@ -246,6 +277,7 @@ static void npEnsurePlayer(void) {
         CCVLog(@"np-bg: audio session 设置失败 %@", e);
     }
     gNPViews = [NSHashTable weakObjectsHashTable];
+    gNPStripViews = [NSHashTable weakObjectsHashTable];
     // 只在多素材模式需要播完接播；固定模式 looper 接管。通知常驻注册（回调里自判模式）。
     __weak NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     gNPItemEndObserver = [nc addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
@@ -254,15 +286,300 @@ static void npEnsurePlayer(void) {
                                      usingBlock:^(NSNotification *note) { npHandleItemEnd(note); }];
     // v0.1.53: 播放失败（文件损坏/解码失败）也走接播逻辑跳下一条，避免卡死
     gNPFailObserver = [nc addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification
-                                         object:nil
-                                          queue:[NSOperationQueue mainQueue]
-                                     usingBlock:^(NSNotification *note) {
+                                      object:nil
+                                       queue:[NSOperationQueue mainQueue]
+                                  usingBlock:^(NSNotification *note) {
         if (note.object == gNPPlayer.currentItem) {
             CCVLog(@"np-bg: 素材播放失败，跳下一条");
             npHandleItemEnd(note);
         }
     }];
 }
+
+// ==================== v0.1.56 控件显隐/布局/歌词引擎 ====================
+
+static double npPrefDouble(NSString *key, double def) {
+    id v = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                           (__bridge CFStringRef)CCVBundleID);
+    return [v isKindOfClass:[NSNumber class]] ? [v doubleValue] : def;
+}
+
+// 刷新配置缓存（轮询定时器每秒 + 设置变更时调用；布局回调只读缓存不碰 CFPreferences）
+static void npRefreshCfg(void) {
+    @try {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)CCVBundleID);
+        for (int i = 0; i < 5; i++) {
+            id show = (__bridge_transfer id)CFPreferencesCopyAppValue(
+                (__bridge CFStringRef)npShowKeys[i], (__bridge CFStringRef)CCVBundleID);
+            cfgShow[i] = (show == nil) ? YES : [show boolValue];
+            cfgScale[i] = npPrefDouble([NSString stringWithFormat:@"NPLayout_%@_Scale", npCtrlKeys[i]], 1.0);
+            cfgX[i]     = npPrefDouble([NSString stringWithFormat:@"NPLayout_%@_X", npCtrlKeys[i]], 0.0);
+            cfgY[i]     = npPrefDouble([NSString stringWithFormat:@"NPLayout_%@_Y", npCtrlKeys[i]], 0.0);
+        }
+        cfgBehavior = (NSInteger)npPrefDouble(@"NPControlsBehavior", 0.0);
+        cfgLyricOn = npPrefDouble(@"NPLyricsEnabled", 0.0) > 0;
+        cfgLyricSize = npPrefDouble(@"NPLyricsFontSize", 13.0);
+        cfgLyricY = npPrefDouble(@"NPLyricsOffset", 0.0);
+    } @catch (NSException *e) {}
+}
+
+// MediaRemote 弱加载（SB 进程内系统已加载，dlopen 只是拿句柄）
+static void npLoadMediaRemote(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+        if (!h) h = dlopen("MediaRemote", RTLD_LAZY);
+        if (h) {
+            npMRGetPlaying = (void (*)(dispatch_queue_t, void (^)(BOOL)))dlsym(h, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
+            npMRGetInfo = (void (*)(dispatch_queue_t, void (^)(CFDictionaryRef)))dlsym(h, "MRMediaRemoteGetNowPlayingInfo");
+            CCVLog(@"np-bg: MediaRemote loaded playing=%d info=%d", npMRGetPlaying != NULL, npMRGetInfo != NULL);
+        }
+    });
+}
+
+// 单次轮询：播放状态 + 正在播信息（标题/歌手/进度/速率）
+static void npPollOnce(void);
+static void npUpdateLyricsText(void);
+static void npApplyAll(void);
+
+static void npPollOnce(void) {
+    @try {
+        npLoadMediaRemote();
+        if (npMRGetPlaying) {
+            npMRGetPlaying(dispatch_get_main_queue(), ^(BOOL playing) {
+                BOOL stateChanged = (playing != gNPPlaying);
+                gNPPlaying = playing;
+                if (npMRGetInfo) {
+                    npMRGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
+                        @try {
+                            NSDictionary *d = (__bridge NSDictionary *)info;
+                            NSString *title = [d isKindOfClass:[NSDictionary class]] ? (d[@"kMRMediaRemoteNowPlayingInfoTitle"] ?: @"") : @"";
+                            NSString *artist = [d isKindOfClass:[NSDictionary class]] ? (d[@"kMRMediaRemoteNowPlayingInfoArtist"] ?: @"") : @"";
+                            double elapsed = [d[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] doubleValue];
+                            double rate = [d[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
+                            BOOL metaChanged = ![title isEqualToString:gNPTitle] || ![artist isEqualToString:gNPArtist];
+                            gNPTitle = title ?: @"";
+                            gNPArtist = artist ?: @"";
+                            gNPElapsed = elapsed;
+                            gNPElapsedAt = [NSDate date].timeIntervalSince1970;
+                            gNPRate = rate;
+                            if (stateChanged || metaChanged) {
+                                npApplyAll();
+                                CCVLog(@"np-bg: 媒体状态%@ %@-%@", playing ? @"播放中" : @"停止", gNPArtist, gNPTitle);
+                            }
+                            npUpdateLyricsText();
+                        } @catch (NSException *e) {}
+                    });
+                } else if (stateChanged) {
+                    npApplyAll();
+                }
+            });
+        }
+        npRefreshCfg(); // 每秒同步一次偏好（设置变更 Darwin 通知丢了也能自愈）
+    } @catch (NSException *e) {}
+}
+
+static void npStartPoll(void) {
+    if (gNPPollTimer) return;
+    gNPPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(gNPPollTimer, DISPATCH_TIME_NOW, 1.0 * NSEC_PER_SEC, 0.4 * NSEC_PER_SEC);
+    dispatch_source_set_event_handler(gNPPollTimer, ^{ npPollOnce(); });
+    dispatch_resume(gNPPollTimer);
+}
+
+static void npStopPoll(void) {
+    if (gNPPollTimer) {
+        dispatch_source_cancel(gNPPollTimer);
+        gNPPollTimer = nil;
+        gNPPlaying = NO; // 离开 CC 后不再需要状态
+    }
+}
+
+// ---------- 歌词 ----------
+static NSString *npNorm(NSString *s) {
+    return [[s.lowercaseString componentsSeparatedByCharactersInSet:
+             [NSCharacterSet whitespaceCharacterSet]] componentsJoinedByString:@""];
+}
+
+static NSArray *npParseLyrics(NSString *path) {
+    if (!path.length) return nil;
+    if ([path isEqualToString:gNPLyricPath] && gNPLyricLines) return gNPLyricLines;
+    gNPLyricPath = path;
+    gNPLyricLines = nil;
+    NSString *s = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (!s.length) return nil;
+    NSMutableArray *arr = [NSMutableArray array];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:
+        @"\\[(\\d+):(\\d+)(?:[.:](\\d+))?\\]" options:0 error:nil];
+    for (NSString *line in [s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSArray *ms = [re matchesInString:line options:0 range:NSMakeRange(0, line.length)];
+        if (!ms.count) continue;
+        NSTextCheckingResult *last = ms.lastObject;
+        NSString *text = [line substringFromIndex:last.range.location + last.range.length];
+        text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (!text.length) continue;
+        for (NSTextCheckingResult *m in ms) {
+            double t = [m substringAtIndex:1] ? [m substringAtIndex:1].doubleValue * 60 : 0;
+            t += m.range.length > 1 ? [m substringAtIndex:2].doubleValue : 0;
+            NSString *frac = m.numberOfRanges > 3 ? [m substringAtIndex:3] : nil;
+            if (frac.length) {
+                double v = frac.doubleValue;
+                while (v > 1) v /= 10; // .123 / .12 / .1 都归一成小数秒
+                t += v;
+            }
+            [arr addObject:@[@(t), text]];
+        }
+    }
+    [arr sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+        return [a[0] compare:b[0]];
+    }];
+    gNPLyricLines = arr.count ? arr : nil;
+    CCVLog(@"np-bg: 歌词%@ 解析%lu 行", path.lastPathComponent, (unsigned long)gNPLyricLines.count);
+    return gNPLyricLines;
+}
+
+static NSString *npFindLyricsPath(void) {
+    if (!gNPTitle.length) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:CCVLyricsDir error:nil];
+    NSString *t = npNorm(gNPTitle), *a = npNorm(gNPArtist);
+    NSString *best = nil;
+    int bestScore = 0;
+    for (NSString *f in files) {
+        if (![f.pathExtension.lowercaseString isEqualToString:@"lrc"]) continue;
+        NSString *n = npNorm(f);
+        int score = 0;
+        if (t.length && [n containsString:t]) score += 2;
+        if (a.length && [n containsString:a]) score += 1;
+        if (score > bestScore) { bestScore = score; best = f; }
+    }
+    return best ? [CCVLyricsDir stringByAppendingPathComponent:best] : nil;
+}
+
+static double npCurrentElapsed(void) {
+    if (gNPRate > 0) return gNPElapsed + gNPRate * ([NSDate date].timeIntervalSince1970 - gNPElapsedAt);
+    return gNPElapsed;
+}
+
+static NSString *npLyricLineAt(NSArray *lines, double t) {
+    NSString *text = @"";
+    for (NSArray *ln in lines) {
+        if ([ln[0] doubleValue] <= t + 0.2) text = ln[1];
+        else break;
+    }
+    return text;
+}
+
+// 更新各实例歌词标签文本（轮询/设置变更时调用）
+static void npUpdateLyricsText(void) {
+    @try {
+        NSString *text = @"";
+        if (cfgLyricOn && gNPPlaying && gNPTitle.length) {
+            NSArray *lines = npParseLyrics(npFindLyricsPath());
+            if (lines.count) text = npLyricLineAt(lines, npCurrentElapsed());
+        }
+        for (UIView *v in gNPViews) {
+            UILabel *lb = objc_getAssociatedObject(v, &kNPLyricKey);
+            if (lb && ![lb.text isEqualToString:text]) lb.text = text;
+        }
+    } @catch (NSException *e) {}
+}
+
+// ---------- 控件应用 ----------
+static BOOL npPeekActive(void) {
+    return [NSDate date].timeIntervalSince1970 < npPeekUntil;
+}
+
+static void npApplyControlToView(UIView *cv, int idx) {
+    @try {
+        BOOL want = cfgShow[idx];
+        if (cfgBehavior == 0 && !(gNPPlaying || npPeekActive())) want = NO;
+        cv.hidden = !want;
+        double s = cfgScale[idx];
+        if (s < 0.3) s = 0.3;
+        if (s > 3.0) s = 3.0;
+        CGAffineTransform t = CGAffineTransformMakeTranslation((CGFloat)cfgX[idx], (CGFloat)cfgY[idx]);
+        t = CGAffineTransformScale(t, (CGFloat)s, (CGFloat)s);
+        if (!CGAffineTransformEqualToTransform(cv.transform, t)) cv.transform = t;
+    } @catch (NSException *e) {}
+}
+
+// 对一个模块视图（网格 MRUNowPlayingView 或紧凑条 CellContentView）应用显隐/布局
+static void npApplyControls(UIView *npView) {
+    @try {
+        for (UIView *sub in [npView subviews]) {
+            NSString *c = NSStringFromClass([sub class]);
+            if ([c containsString:@"NowPlayingHeaderView"])          npApplyControlToView(sub, 0);
+            else if ([c containsString:@"TransportControlsView"])    npApplyControlToView(sub, 1);
+            else if ([c containsString:@"TimeControlsView"])         npApplyControlToView(sub, 2);
+            else if ([c containsString:@"VolumeControlsView"])       npApplyControlToView(sub, 3);
+            else if ([c containsString:@"ArtworkView"])              npApplyControlToView(sub, 4);
+        }
+        // 歌词标签位置随布局同步
+        UILabel *lb = objc_getAssociatedObject(npView, &kNPLyricKey);
+        if (lb) {
+            double h = cfgLyricSize * 1.7;
+            lb.font = [UIFont systemFontOfSize:(CGFloat)cfgLyricSize];
+            lb.frame = CGRectMake(0,
+                                  (CGFloat)(npView.bounds.size.height - h - 4 + cfgLyricY),
+                                  npView.bounds.size.width,
+                                  (CGFloat)h);
+        }
+    } @catch (NSException *e) {}
+}
+
+static void npApplyAll(void) {
+    @try {
+        npRefreshCfg();
+        for (UIView *v in gNPViews) npApplyControls(v);
+        for (UIView *v in gNPStripViews) npApplyControls(v);
+        npUpdateLyricsText();
+    } @catch (NSException *e) {}
+}
+
+// 点击模块 = 跟播放显隐模式下临时显示控件 3 秒
+static void npTapPeek(void) {
+    @try {
+        if (cfgBehavior != 0) return;
+        npPeekUntil = [NSDate date].timeIntervalSince1970 + 3.0;
+        npApplyAll();
+        CCVLog(@"np-bg: 点击临时显示控件 3 秒");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ npApplyAll(); });
+    } @catch (NSException *e) {}
+}
+
+@interface CCVNPTapHelper : NSObject
+@end
+@implementation CCVNPTapHelper
++ (instancetype)shared {
+    static id s = nil;
+    if (!s) s = [[self alloc] init];
+    return s;
+}
+- (void)peekTapped:(UITapGestureRecognizer *)g {
+    npTapPeek();
+}
+@end
+
+// 歌词标签（网格实例挂一个，垫在控件之上、视频之上）
+static void npEnsureLyricLabel(UIView *npView) {
+    @try {
+        if (objc_getAssociatedObject(npView, &kNPLyricKey)) return;
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectZero];
+        lb.textAlignment = NSTextAlignmentCenter;
+        lb.textColor = [UIColor whiteColor];
+        lb.shadowColor = [UIColor colorWithWhite:0 alpha:0.6];
+        lb.shadowOffset = CGSizeMake(0, 1);
+        lb.numberOfLines = 1;
+        lb.font = [UIFont systemFontOfSize:13];
+        lb.userInteractionEnabled = NO;
+        lb.hidden = NO;
+        [npView addSubview:lb];
+        objc_setAssociatedObject(npView, &kNPLyricKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (NSException *e) {}
+}
+
 
 // ---------- 挂层/摘层（由 CCVSBProbe 的 UIView didMoveToWindow hook 驱动） ----------
 void CCVNPViewAttached(UIView *npView);
@@ -286,6 +603,18 @@ void CCVNPViewAttached(UIView *npView) {
         CCVLog(@"np-bg: 已铺视频层 %.0fx%.0f（实例数=%lu）",
                npView.bounds.size.width, npView.bounds.size.height,
                (unsigned long)gNPViews.count);
+
+        // v0.1.56: 点击临时显示控件（跟播放显隐模式）+ 歌词标签
+        if (!objc_getAssociatedObject(npView, &kNPTapKey)) {
+            objc_setAssociatedObject(npView, &kNPTapKey, @YES, OBJC_ASSOCIATION_RETAIN);
+            UITapGestureRecognizer *tg = [[UITapGestureRecognizer alloc] initWithTarget:[CCVNPTapHelper shared]
+                                                                                action:@selector(peekTapped:)];
+            tg.cancelsTouchesInView = NO; // 不影响系统按钮/长按展开
+            [npView addGestureRecognizer:tg];
+        }
+        npEnsureLyricLabel(npView);
+        npStartPoll();
+        npApplyAll();
 
         gNPWantsPlaying = YES;
         if (gNPPlayer.items.count == 0) {
@@ -331,6 +660,7 @@ void CCVNPViewDetached(UIView *npView) {
         if (gNPViews.count == 0) {
             gNPWantsPlaying = NO;
             npPauseAndSave(); // 关闭控制中心：暂停+存断点（重新打开自动续播）
+            npStopPoll();
             CCVLog(@"np-bg: 全部实例离窗，暂停并记录断点");
         }
     } @catch (NSException *e) {
@@ -351,47 +681,69 @@ void CCVNPLayoutForView(UIView *npView) {
     } @catch (NSException *e) {}
 }
 
-// 设置变更（素材/模式/显示模式）→ 同步偏好 + 重建队列 + 刷新 gravity
+// 设置变更（素材/模式/显示模式/控件/歌词）→ 同步偏好 + 重建队列 + 刷新 gravity + 应用控件
 void CCVNPSettingsChanged(void) {
     @try {
         CFPreferencesAppSynchronize((__bridge CFStringRef)CCVBundleID);
-        if (!gNPPlayer) return;
+        if (!gNPPlayer) { npRefreshCfg(); return; }
         npUpdateGravity();
         npRebuildQueue(gNPWantsPlaying);
-        CCVLog(@"np-bg: 设置变更已重建队列");
+        npApplyAll();
+        CCVLog(@"np-bg: 设置变更已重建队列并应用控件配置");
     } @catch (NSException *e) {
         CCVLog(@"np-bg: settingsChanged 异常 %@", e);
     }
 }
 
-// ---------- MRUNowPlayingView layoutSubviews 原地替换 ----------
+// ---------- MRUNowPlayingView / 紧凑条 CellContentView 的 layoutSubviews 原地替换 ----------
 // 不用 selector 交换（method_getInstanceMethod 沿继承链取 Method，交换会污染 UIView 基类），
 // 改为保存原 imp + method_setImplementation 只改本类；类无自有实现时 addMethod 覆盖。
 static IMP gNPOrigLayout = NULL;
+static IMP gNPOrigStripLayout = NULL;
 
+// 网格实例：同步视频层 frame + 应用控件显隐/布局
 static void np_layoutSubviewsIMP(id self, SEL _cmd) {
     if (gNPOrigLayout) ((void (*)(id, SEL))gNPOrigLayout)(self, _cmd);
     @try {
         CCVNPLayoutForView(self);
+        npApplyControls(self);
     } @catch (NSException *e) {}
 }
 
-void CCVNPInstallLayoutHook(Class npClass) {
+// 紧凑条实例：只应用控件显隐/布局（歌名/封面）
+static void np_stripLayoutIMP(id self, SEL _cmd) {
+    if (gNPOrigStripLayout) ((void (*)(id, SEL))gNPOrigStripLayout)(self, _cmd);
+    @try {
+        [gNPStripViews addObject:self];
+        npApplyControls(self);
+    } @catch (NSException *e) {}
+}
+
+static void npInstallLayoutImpl(Class cls, IMP replacement, IMP *origOut, const char *tag) {
     @try {
         SEL sel = @selector(layoutSubviews);
-        Method own = class_getInstanceMethod(npClass, sel);
-        Method inherited = class_getInstanceMethod([npClass superclass], sel);
+        Method own = class_getInstanceMethod(cls, sel);
+        Method inherited = class_getInstanceMethod([cls superclass], sel);
         if (own && own != inherited) {
             // 类自有实现：原地替换，保存原 imp
-            gNPOrigLayout = method_getImplementation(own);
-            method_setImplementation(own, (IMP)np_layoutSubviewsIMP);
+            *origOut = method_getImplementation(own);
+            method_setImplementation(own, replacement);
         } else {
             // 只有继承实现：给本类加覆盖，原实现走 UIView 的 layoutSubviews
-            if (inherited) gNPOrigLayout = method_getImplementation(inherited);
-            class_addMethod(npClass, sel, (IMP)np_layoutSubviewsIMP, "v16@0:8");
+            if (inherited) *origOut = method_getImplementation(inherited);
+            class_addMethod(cls, sel, replacement, "v16@0:8");
         }
-        CCVLog(@"np-bg: layout hook 已装到 %@", NSStringFromClass(npClass));
+        CCVLog(@"np-bg: layout hook(%s) 已装到 %@", tag, NSStringFromClass(cls));
     } @catch (NSException *e) {
-        CCVLog(@"np-bg: layout hook 失败 %@", e);
+        CCVLog(@"np-bg: layout hook(%s) 失败 %@", tag, e);
     }
+}
+
+void CCVNPInstallLayoutHook(Class npClass) {
+    npInstallLayoutImpl(npClass, (IMP)np_layoutSubviewsIMP, &gNPOrigLayout, "grid");
+}
+
+// 紧凑条（展开横条内容视图）：歌名/封面控件的显隐也生效（v0.1.56）
+void CCVNPInstallStripHook(Class stripClass) {
+    npInstallLayoutImpl(stripClass, (IMP)np_stripLayoutIMP, &gNPOrigStripLayout, "strip");
 }

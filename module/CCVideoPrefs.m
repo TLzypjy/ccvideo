@@ -5,6 +5,7 @@ NSString * const CCVBundleID = @"com.wuba.ccvideo";
 NSString * const CCVLibraryRoot = @"/var/mobile/Library/CCVideo";
 NSString * const CCVVideoDir = @"/var/mobile/Library/CCVideo/Video";
 NSString * const CCVThumbDir = @"/var/mobile/Library/CCVideo/Thumb";
+NSString * const CCVLyricsDir = @"/var/mobile/Library/CCVideo/Lyrics";
 
 NSString * const CCVKeySelectedVideo = @"selectedVideo";
 NSString * const CCVKeyPortraitW = @"portraitW";
@@ -73,7 +74,7 @@ void CCVLog(NSString *fmt, ...) {
 
 void CCVEnsureDirs(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *path in @[CCVLibraryRoot, CCVVideoDir, CCVThumbDir]) {
+    for (NSString *path in @[CCVLibraryRoot, CCVVideoDir, CCVThumbDir, CCVLyricsDir]) {
         if (![fm fileExistsAtPath:path]) {
             [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
         }
