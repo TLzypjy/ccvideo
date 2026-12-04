@@ -1,4 +1,6 @@
 #import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
+#import <Preferences/PSTableCell.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
