@@ -1,6 +1,7 @@
 #import "CCVNPSettingsListController.h"
 #import "CCVideoPrefs.h"
 #import "CCVideoLibraryViewController.h"
+#import "CCVideoSettingsListController.h" // CCVRowCell（主页验证过的统一行 cell）
 
 // ---------- 开关行 cell：标题 + UISwitch ----------
 // 跟 CCVDisplayModeCell/CCVRowCell 同一套做法：自己保存 specifier，不依赖基类复用刷新
@@ -21,7 +22,7 @@
         if (self.detailTextLabel) self.detailTextLabel.hidden = YES;
 
         _rowTitle = [[UILabel alloc] init];
-        _rowTitle.font = [UIFont systemFontOfSize:17];
+        _rowTitle.font = [UIFont systemFontOfSize:12]; // 与主页行标题同大小（用户要求）
         _rowTitle.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
             return t.userInterfaceStyle == UIUserInterfaceStyleDark
                 ? [UIColor whiteColor] : [UIColor colorWithWhite:0.1 alpha:1.0];
@@ -58,7 +59,7 @@
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
     CGFloat h = self.contentView.bounds.size.height;
-    _rowTitle.frame = CGRectMake(20, (h - 20) / 2, w - 90, 20);
+    _rowTitle.frame = CGRectMake(20, (h - 16) / 2, w - 90, 16);
     _toggle.frame = CGRectMake(w - 66, (h - 31) / 2, 51, 31);
 }
 
@@ -128,11 +129,89 @@
 @end
 
 // ---------- 主控制器 ----------
+@interface CCVNPSettingsListController () <UIGestureRecognizerDelegate>
+@property (nonatomic, assign) NSTimeInterval ccvLastRowActionAt;
+@end
+
 @implementation CCVNPSettingsListController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"播放控制";
+    // 兜底点击手势：iOS16 上 cell 触摸链不可靠（主页实测教训），挂在根视图绕开
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                          action:@selector(fallbackTap:)];
+    tap.cancelsTouchesInView = NO;
+    tap.delegate = self;
+    [self.view addGestureRecognizer:tap];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+// 递归找真正的 UITableView（iOS16 的 PSListController.view 未必是 UITableView）
+static UITableView *CCVNPGenericFindTableView(UIView *root) {
+    if (!root) return nil;
+    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
+    for (UIView *sub in root.subviews) {
+        UITableView *t = CCVNPGenericFindTableView(sub);
+        if (t) return t;
+    }
+    return nil;
+}
+
+- (void)fallbackTap:(UITapGestureRecognizer *)g {
+    @try {
+        if (g.state != UIGestureRecognizerStateEnded) return;
+        UITableView *tv = CCVNPGenericFindTableView(self.view);
+        if (!tv) return;
+        NSIndexPath *ip = [tv indexPathForRowAtPoint:[g locationInView:tv]];
+        if (!ip) return;
+        PSSpecifier *spec = [self ccvSpecifierAtIndexPath:ip];
+        if (!spec) return;
+        if ([[spec propertyForKey:@"isLibrary"] boolValue]) {
+            [self openLibrary:spec];
+        }
+    } @catch (NSException *e) {}
+}
+
+// iOS16 specifierAtIndexPath 兜底：按"组=节、其余 specifier=行"重放映射（主页同款）
+- (PSSpecifier *)ccvSpecifierAtIndexPath:(NSIndexPath *)indexPath {
+    NSArray *specs = [self specifiers];
+    if (!specs || indexPath.section < 0 || indexPath.row < 0) return nil;
+    NSInteger section = -1, row = 0;
+    for (PSSpecifier *s in specs) {
+        if (s.cellType == PSGroupCell) {
+            section++;
+            row = 0;
+            continue;
+        }
+        if (section == indexPath.section && row == indexPath.row) return s;
+        row++;
+    }
+    return nil;
+}
+
+// 复用修正：按最新映射刷新 cell 的 specifier/样式（防 PS 复用池串位）
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
+    PSSpecifier *spec = [self ccvSpecifierAtIndexPath:indexPath];
+    if (spec && [spec propertyForKey:@"cellClass"] == [CCVRowCell class] && [cell isKindOfClass:[CCVRowCell class]]) {
+        ((CCVRowCell *)cell).ccvSpec = spec;
+        [((CCVRowCell *)cell) applySpecifierStyle];
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self ccvSpecifierAtIndexPath:indexPath];
+    if (spec && [[spec propertyForKey:@"isLibrary"] boolValue]) {
+        [self openLibrary:spec];
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        return;
+    }
+    [super tableView:tableView didSelectRowAtIndexPath:indexPath];
 }
 
 - (NSMutableArray *)specifiers {
@@ -146,6 +225,8 @@
         [specs addObject:gLib];
         PSSpecifier *lib = [PSSpecifier preferenceSpecifierNamed:@"素材库"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [lib setProperty:@YES forKey:@"isLibrary"];
+        [lib setProperty:[CCVRowCell class] forKey:@"cellClass"]; // 裸 PSLinkCell 在 iOS16 灰字不可点
         lib.buttonAction = @selector(openLibrary:);
         [specs addObject:lib];
 

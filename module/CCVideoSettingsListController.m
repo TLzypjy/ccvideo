@@ -77,17 +77,15 @@
 @end
 
 // ---------- 统一行 cell：模块行（黑字+箭头）与创建模块（蓝字）共用一个类 ----------
-// 为什么统一：PSListController 复用 cell 时（1) 基类的 specifier 属性不保证刷新，
-// (2) 不同 cellClass 可能共用复用池导致类串位。统一类 + 自己保存 specifier（ccvSpec）。
+// 类声明在头文件（播放控制子页共用）。为什么统一：PSListController 复用 cell 时
+// (1) 基类的 specifier 属性不保证刷新，(2) 不同 cellClass 可能共用复用池导致类串位。
+// 统一类 + 自己保存 specifier（ccvSpec）。
 // 左滑删除用系统原生的 trailingSwipeActions（滑动检测/动画/状态全由表格管理），
 // 不再在 cell 里放自定义 pan 手势——实测 reloadSpecifiers 后自定义手势会失灵。
-@interface CCVRowCell : PSTableCell
-@property (nonatomic, strong) PSSpecifier *ccvSpec;  // 自己保存（不依赖基类只读 specifier）
-@property (nonatomic, weak) id ccvController;        // 弱引用列表控制器（rowTapped 日志兜底用）
+@interface CCVRowCell ()
 @property (nonatomic, strong) UILabel *rowTitle;
 @property (nonatomic, strong) UILabel *chevron;
 @property (nonatomic, strong) UIControl *tapZone;
-- (void)applySpecifierStyle;
 @end
 
 @implementation CCVRowCell
@@ -178,6 +176,12 @@
             [target performSelector:@selector(openNowPlaying:) withObject:spec];
         } else {
             CCVLog(@"rowTapped: target 不响应 openNowPlaying:，忽略");
+        }
+    } else if ([[spec propertyForKey:@"isLibrary"] boolValue]) {
+        if ([target respondsToSelector:@selector(openLibrary:)]) {
+            [target performSelector:@selector(openLibrary:) withObject:spec];
+        } else {
+            CCVLog(@"rowTapped: target 不响应 openLibrary:，忽略");
         }
     } else if ([spec propertyForKey:@"moduleIndex"]) {
         if ([target respondsToSelector:@selector(openModule:)]) {
