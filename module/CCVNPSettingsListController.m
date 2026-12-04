@@ -133,6 +133,8 @@
 @property (nonatomic, strong) UILabel *rowTitle;
 @property (nonatomic, strong) UILabel *valueLabel;
 @property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, strong) PSSpecifier *ccvSpec;
+@property (nonatomic, copy) NSString *fmt;
 - (void)sliderValueChanged:(UISlider *)sl;
 @end
 
@@ -150,6 +152,8 @@
         double def = [[specifier propertyForKey:@"npDefault"] doubleValue];
         id v = key.length ? [CCVPrefs() objectForKey:key] : nil;
         double val = (v == nil) ? def : [v doubleValue];
+        self.ccvSpec = specifier;
+        self.fmt = [specifier propertyForKey:@"npFmt"] ?: @"%.2f";
 
         _rowTitle = [[UILabel alloc] init];
         _rowTitle.font = [UIFont systemFontOfSize:12];
@@ -515,22 +519,29 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     CCVLog(@"np-settings: 进入控件布局编辑 %@", vc.ctrlKey);
 }
 
+// iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
+// 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
+@interface UIDocumentPickerViewController (CCVLegacy)
+- (instancetype)initWithUTIs:(NSArray<NSString *> *)utis inMode:(NSInteger)mode;
+@end
+
 // 歌词文件导入（文档选择器，复制到 Lyrics 目录）
 - (void)openLyricsImport:(PSSpecifier *)spec {
     static NSTimeInterval last = 0;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (now - last < 0.5) return;
     last = now;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    UIDocumentPickerViewController *dp = [[UIDocumentPickerViewController alloc]
-        initWithUTIs:@[@"public.data", @"public.plain-text", @"public.text"]
-              inMode:UIDocumentPickerModeImport];
-#pragma clang diagnostic pop
-    dp.delegate = self;
-    dp.allowsMultipleSelection = YES;
-    [self presentViewController:dp animated:YES completion:nil];
-    CCVLog(@"np-settings: 打开歌词导入选择器");
+    @try {
+        UIDocumentPickerViewController *dp = [[UIDocumentPickerViewController alloc]
+            initWithUTIs:@[@"public.data", @"public.plain-text", @"public.text"]
+                  inMode:0];
+        dp.delegate = self;
+        dp.allowsMultipleSelection = YES;
+        [self presentViewController:dp animated:YES completion:nil];
+        CCVLog(@"np-settings: 打开歌词导入选择器");
+    } @catch (NSException *e) {
+        CCVLog(@"np-settings: 文档选择器创建失败 %@", e);
+    }
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
