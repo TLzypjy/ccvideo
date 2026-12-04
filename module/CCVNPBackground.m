@@ -24,6 +24,7 @@ static NSHashTable *gNPViews = nil; // 已铺层的 MRUNowPlayingView（weak，�
 static NSArray<NSString *> *gNPPlayNames = nil;
 static BOOL gNPWantsPlaying = NO;  // 任一实例挂窗=YES，全部离窗=NO
 static id gNPItemEndObserver = nil;
+static id gNPFailObserver = nil;
 static const char kNPLayerAddedKey;
 static const char kNPLayerObjKey;
 
@@ -100,13 +101,27 @@ static NSArray<NSString *> *npCurrentVideoNames(void) {
     return valid;
 }
 
+// item 是否已停在片尾（status 就绪且 currentTime ≥ duration-0.25s）——
+// 停在片尾的 item 再 play 不会前进也不会触发接播通知，必须主动接下一条
+static BOOL npItemAtEnd(AVPlayerItem *item) {
+    if (!item || item.status != AVPlayerItemStatusReadyToPlay) return NO;
+    double d = CMTimeGetSeconds(item.duration);
+    if (!(d > 0) || !isfinite(d)) return NO;
+    double t = CMTimeGetSeconds(item.currentTime);
+    return isfinite(t) && t >= d - 0.25;
+}
+
 static void npPauseAndSave(void) {
     AVPlayerItem *cur = gNPPlayer.currentItem;
     if (cur && cur.status == AVPlayerItemStatusReadyToPlay) {
         if ([cur.asset isKindOfClass:[AVURLAsset class]]) {
             NSURL *url = ((AVURLAsset *)cur.asset).URL;
             double t = CMTimeGetSeconds(cur.currentTime);
-            if (url && t > 0.3 && isfinite(t)) {
+            double d = CMTimeGetSeconds(cur.duration);
+            // 收起 CC 瞬间视频刚好播完时 currentTime≈时长，存这种断点会导致
+            // 下次挂载 seek 到片尾永久卡住（v0.1.53 修复）——直接丢弃
+            BOOL atEnd = (d > 0 && isfinite(d) && isfinite(t) && t >= d - 0.5);
+            if (url && !atEnd && t > 0.3 && isfinite(t)) {
                 for (NSString *n in npCurrentVideoNames()) {
                     if ([[NSURL fileURLWithPath:CCVVideoPathForName(n)] isEqual:url]) {
                         npSaveResume(n, t);
@@ -127,6 +142,15 @@ static void npRebuildQueue(BOOL play) {
     NSString *savedName = npResumeName();
     double savedTime = npResumeTime();
     BOOL canResume = savedName.length > 0 && savedTime > 0.3 && [names containsObject:savedName];
+    // 断点若接近片尾（收起 CC 瞬间刚好播完会存到≈时长）→ 丢弃，从头播（v0.1.53）
+    if (canResume) {
+        AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:CCVVideoPathForName(savedName)] options:nil];
+        double d = CMTimeGetSeconds(a.duration);
+        if (d > 0 && isfinite(d) && savedTime >= d - 0.5) {
+            CCVLog(@"np-bg: 断点%@已接近片尾(%.1f/%.1fs)，丢弃", savedName, savedTime, d);
+            canResume = NO;
+        }
+    }
 
     if (gNPLooper) { [gNPLooper disableLooping]; gNPLooper = nil; }
     [gNPPlayer removeAllItems];
@@ -228,6 +252,16 @@ static void npEnsurePlayer(void) {
                                          object:nil
                                           queue:[NSOperationQueue mainQueue]
                                      usingBlock:^(NSNotification *note) { npHandleItemEnd(note); }];
+    // v0.1.53: 播放失败（文件损坏/解码失败）也走接播逻辑跳下一条，避免卡死
+    gNPFailObserver = [nc addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification
+                                         object:nil
+                                          queue:[NSOperationQueue mainQueue]
+                                     usingBlock:^(NSNotification *note) {
+        if (note.object == gNPPlayer.currentItem) {
+            CCVLog(@"np-bg: 素材播放失败，跳下一条");
+            npHandleItemEnd(note);
+        }
+    }];
 }
 
 // ---------- 挂层/摘层（由 CCVSBProbe 的 UIView didMoveToWindow hook 驱动） ----------
@@ -257,7 +291,29 @@ void CCVNPViewAttached(UIView *npView) {
         if (gNPPlayer.items.count == 0) {
             npRebuildQueue(YES);
         } else {
+            // v0.1.53: 停在片尾的 item 再 play 不前进也不触发通知（卡住暂停根因），
+            // 挂载时主动检测并接下一条/重建
+            if (npItemAtEnd(gNPPlayer.currentItem)) {
+                CCVLog(@"np-bg: 挂载发现播放器停在片尾，主动接播");
+                if (CCVPlayModeForModule(NP_MODULE_INDEX) == 0) {
+                    npRebuildQueue(YES); // 固定模式走 looper 重建（断点钳制后从头播）
+                } else {
+                    npHandleItemEnd([NSNotification notificationWithName:AVPlayerItemDidPlayToEndTimeNotification
+                                                                  object:gNPPlayer.currentItem]);
+                }
+            }
             [gNPPlayer play]; // AVPlayer 暂停后 play 自动从暂停位置继续
+            // 延迟自检兜底：1.5s 后仍停在片尾（seek 到末尾等边缘）→ 再接一次
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (gNPWantsPlaying && gNPViews.count > 0 && npItemAtEnd(gNPPlayer.currentItem)) {
+                    CCVLog(@"np-bg: 自检发现仍停在片尾，兜底接播");
+                    if (CCVPlayModeForModule(NP_MODULE_INDEX) == 0) npRebuildQueue(YES);
+                    else npHandleItemEnd([NSNotification notificationWithName:AVPlayerItemDidPlayToEndTimeNotification
+                                                                       object:gNPPlayer.currentItem]);
+                    [gNPPlayer play];
+                }
+            });
         }
     } @catch (NSException *e) {
         CCVLog(@"np-bg: attach 异常 %@", e);
