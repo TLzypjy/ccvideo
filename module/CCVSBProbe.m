@@ -53,6 +53,23 @@ static void CCVProbeAppendLog(NSString *text) {
     } @catch (NSException *e) {}
 }
 
+// 写指定路径（v0.1.54 控件结构日志用）；失败静默
+static void CCVProbeAppendLog2(NSString *text, NSString *path) {
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        if ([attrs fileSize] > 300 * 1024) [fm removeItemAtPath:path error:nil];
+        if (![fm fileExistsAtPath:path]) {
+            if (![fm createFileAtPath:path contents:nil attributes:nil]) return;
+        }
+        NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!h) return;
+        [h seekToEndOfFile];
+        [h writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+        [h closeFile];
+    } @catch (NSException *e) {}
+}
+
 static void CCVDumpView(UIView *v, int depth, NSMutableString *out) {
     if (!v || depth > 18) return;
     NSMutableString *line = [NSMutableString string];
@@ -121,8 +138,59 @@ static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
     } @catch (NSException *e) {}
 }
 
-@interface UIView (CCVBundleProbe)
-@end
+// v0.1.54: 播放控制子控件结构探测——MRUNowPlayingView 子树逐层类名/frame/hidden/alpha
+// + 每层 AutoLayout 约束（控件位置/大小调整需要知道系统怎么布局的），写独立文件
+// /var/mobile/Documents/CCVideo_np_ctrl.txt（按尺寸签名去重，每种形态只 dump 一次）
+static NSMutableSet *gCCVCtrlDumped = nil;
+
+static void CCVCtrlDumpView(UIView *v, int depth, NSMutableString *out, int *lines) {
+    if (!v || depth > 14 || *lines > 500) return;
+    NSMutableString *line = [NSMutableString string];
+    for (int i = 0; i < depth; i++) [line appendString:@"| "];
+    [line appendFormat:@"%@ frame=%@ hidden=%d alpha=%.2f",
+        NSStringFromClass([v class]), NSStringFromCGRect(v.frame),
+        v.isHidden ? 1 : 0, v.alpha];
+    [out appendFormat:@"%@\n", line]; (*lines)++;
+    // 该视图直接持有的约束（相对兄弟/父视图的位置与大小来源）
+    for (NSLayoutConstraint *c in v.constraints) {
+        if (*lines > 500) break;
+        NSString *f = c.firstItem && [c.firstItem isKindOfClass:[UIView class]]
+            ? NSStringFromClass([c.firstItem class]) : @"?";
+        NSString *s = c.secondItem && [c.secondItem isKindOfClass:[UIView class]]
+            ? NSStringFromClass([c.secondItem class]) : (c.secondItem ? @"superview" : @"-");
+        [out appendFormat:@"|   ↳ %@.%ld %@ %@.%ld *%.2f + %.1f pri=%.0f\n",
+            f, (long)c.firstAttribute,
+            c.relation == NSLayoutRelationEqual ? @"==" : (c.relation == NSLayoutRelationGreaterThanOrEqual ? @">=" : @"<="),
+            s, (long)c.secondAttribute, c.multiplier, c.constant, c.priority];
+        (*lines)++;
+    }
+    for (UIView *s in [v subviews]) CCVCtrlDumpView(s, depth + 1, out, lines);
+}
+
+static void CCVNPDumpControlsIfNeeded(UIView *npView) {
+    @try {
+        if (!npView.window) return;
+        if (!gCCVCtrlDumped) gCCVCtrlDumped = [NSMutableSet new];
+        NSString *sig = [NSString stringWithFormat:@"%.0fx%.0f",
+                         npView.bounds.size.width, npView.bounds.size.height];
+        if ([gCCVCtrlDumped containsObject:sig]) return;
+        [gCCVCtrlDumped addObject:sig];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            @try {
+                if (!npView.window) return;
+                int lines = 0;
+                NSMutableString *out = [NSMutableString stringWithFormat:
+                    @"\n===== 播放控制子控件结构 %@ (%.0fx%.0f) =====\n",
+                    [NSDate date], npView.bounds.size.width, npView.bounds.size.height];
+                CCVCtrlDumpView(npView, 0, out, &lines);
+                CCVProbeAppendLog2(out, @"/var/mobile/Documents/CCVideo_np_ctrl.txt");
+            } @catch (NSException *e) {}
+        });
+    } @catch (NSException *e) {}
+}
+
+
 @implementation UIView (CCVBundleProbe)
 - (void)ccv_didMoveToWindow {
     [self ccv_didMoveToWindow];
@@ -131,7 +199,10 @@ static void CCVProbeSchedule(UIView *hitView, NSString *kind, NSString *cls) {
         // 离窗=摘除计数归零后暂停存断点（关闭 CC 暂停、打开 CC 续播）
         if (!gNPViewClass) gNPViewClass = NSClassFromString(@"MRUNowPlayingView");
         if (gNPViewClass && [self isKindOfClass:gNPViewClass]) {
-            if (self.window) CCVNPViewAttached(self);
+            if (self.window) {
+                CCVNPViewAttached(self);
+                CCVNPDumpControlsIfNeeded(self); // v0.1.54: 子控件结构探测
+            }
             else CCVNPViewDetached(self);
             return;
         }

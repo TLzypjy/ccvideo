@@ -1,6 +1,7 @@
 #import "CCVideoSettingsListController.h"
 #import "CCVideoPrefs.h"
 #import "CCVideoLibraryViewController.h"
+#import "CCVNPSettingsListController.h"
 
 // ---------- 自定义卡片 cell：显示模式（卡片内只有分段按钮，标题/说明由组头/组脚显示在卡片外） ----------
 @interface CCVDisplayModeCell : PSTableCell
@@ -356,7 +357,7 @@ static UITableView *CCVFindTableView(UIView *root) {
         // 系统模块：给系统自带控制中心模块加视频背景（v0.1.44）
         PSSpecifier *gSys = [PSSpecifier preferenceSpecifierNamed:@"系统模块"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gSys setProperty:@"给系统自带的控制中心模块设置视频背景。点击行进入素材库，导入并选择要作为背景的视频。" forKey:@"footerText"];
+        [gSys setProperty:@"给系统自带的控制中心模块设置视频背景。点击\"播放控制\"进入它的设置页（素材库/控件显示/显隐行为/歌词）。" forKey:@"footerText"];
         [specs addObject:gSys];
         PSSpecifier *np = [PSSpecifier preferenceSpecifierNamed:@"播放控制"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
@@ -442,7 +443,7 @@ static UITableView *CCVFindTableView(UIView *root) {
     [self.navigationController pushViewController:vc animated:YES];
 }
 
-// 播放控制行点击 -> 进入播放控制素材库（与模块 1~8 共用素材，索引 9 键，无模块尺寸卡片）
+// 播放控制行点击 -> 进入播放控制设置子页（素材库/控件显示/显隐行为/歌词，v0.1.54）
 - (void)openNowPlaying:(PSSpecifier *)spec {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (now - self.ccvLastRowActionAt < 0.3) {
@@ -450,15 +451,15 @@ static UITableView *CCVFindTableView(UIView *root) {
         return;
     }
     self.ccvLastRowActionAt = now;
-    if ([self.navigationController.topViewController isKindOfClass:[CCVideoLibraryViewController class]]) {
-        CCVLog(@"openNowPlaying: 素材库已在栈顶，跳过");
+    id top = self.navigationController.topViewController;
+    if ([top isKindOfClass:[CCVNPSettingsListController class]] ||
+        [top isKindOfClass:[CCVideoLibraryViewController class]]) {
+        CCVLog(@"openNowPlaying: 子页/素材库已在栈顶，跳过");
         return;
     }
-    CCVideoLibraryViewController *vc = [[CCVideoLibraryViewController alloc] init];
-    vc.moduleIndex = 0;
-    vc.nowPlaying = YES;
+    CCVNPSettingsListController *vc = [[CCVNPSettingsListController alloc] init];
     [self.navigationController pushViewController:vc animated:YES];
-    CCVLog(@"openNowPlaying: 已进入播放控制素材库");
+    CCVLog(@"openNowPlaying: 已进入播放控制设置子页");
 }
 
 // ---------- 左滑删除（系统原生 trailingSwipeActions，状态由表格管理，reload 后不失效） ----------
