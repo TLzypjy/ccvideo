@@ -419,10 +419,14 @@ static NSArray *npParseLyrics(NSString *path) {
         text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         if (!text.length) continue;
         for (NSTextCheckingResult *m in ms) {
-            double t = m.numberOfRanges > 1 ? [[m substringWithRange:[m rangeAtIndex:1]] doubleValue] * 60 : 0;
-            t += m.numberOfRanges > 2 ? [[m substringWithRange:[m rangeAtIndex:2]] doubleValue] : 0;
-            NSString *frac = m.numberOfRanges > 3 ? [m substringWithRange:[m rangeAtIndex:3]] : nil;
-            if (frac.length) {
+            // 老头文件没有 NSTextCheckingResult 的扩展分类——从原字符串取捕获组
+            NSRange r1 = [m rangeAtIndex:1];
+            NSRange r2 = [m rangeAtIndex:2];
+            double t = r1.location != NSNotFound ? [[line substringWithRange:r1] doubleValue] * 60 : 0;
+            t += r2.location != NSNotFound ? [[line substringWithRange:r2] doubleValue] : 0;
+            NSRange r3 = m.numberOfRanges > 3 ? [m rangeAtIndex:3] : NSMakeRange(NSNotFound, 0);
+            if (r3.location != NSNotFound) {
+                NSString *frac = [line substringWithRange:r3];
                 double v = frac.doubleValue;
                 while (v > 1) v /= 10; // .123 / .12 / .1 都归一成小数秒
                 t += v;
