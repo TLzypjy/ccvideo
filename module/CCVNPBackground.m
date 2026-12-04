@@ -419,9 +419,9 @@ static NSArray *npParseLyrics(NSString *path) {
         text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         if (!text.length) continue;
         for (NSTextCheckingResult *m in ms) {
-            double t = [m substringAtIndex:1] ? [m substringAtIndex:1].doubleValue * 60 : 0;
-            t += m.range.length > 1 ? [m substringAtIndex:2].doubleValue : 0;
-            NSString *frac = m.numberOfRanges > 3 ? [m substringAtIndex:3] : nil;
+            double t = m.numberOfRanges > 1 ? [[m substringWithRange:[m rangeAtIndex:1]] doubleValue] * 60 : 0;
+            t += m.numberOfRanges > 2 ? [[m substringWithRange:[m rangeAtIndex:2]] doubleValue] : 0;
+            NSString *frac = m.numberOfRanges > 3 ? [m substringWithRange:[m rangeAtIndex:3]] : nil;
             if (frac.length) {
                 double v = frac.doubleValue;
                 while (v > 1) v /= 10; // .123 / .12 / .1 都归一成小数秒
