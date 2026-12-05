@@ -49,6 +49,11 @@ static NSInteger cfgBehavior = 0;    // 0 跟播放显隐 / 1 始终显示
 static BOOL    cfgLyricOn = NO;
 static double  cfgLyricSize = 13;
 static double  cfgLyricY = 0;
+// v0.1.74: 时间进度条样式（宽度/高度/颜色）
+static double  cfgTimeW = 111.7;   // 进度条宽度（像素，0=用系统默认）
+static double  cfgTimeH = 7;       // 进度条高度/粗细
+static NSString *cfgTimePlayColor = nil; // 已播放段颜色 hex（nil=系统默认）
+static NSString *cfgTimeRestColor = nil; // 未播放轨道颜色 hex
 static BOOL    gNPToggleShow = NO;    // v0.1.58: 没歌时点击临时显示控件
 static NSTimeInterval gNPToggleShownAt = 0; // 点击显示的时刻（3 秒自动隐藏用，防旧定时器误伤）
 static dispatch_source_t gNPPollTimer = nil;
@@ -345,6 +350,13 @@ static void npRefreshCfg(void) {
         cfgLyricOn = npPrefDouble(@"NPLyricsEnabled", 0.0) > 0;
         cfgLyricSize = npPrefDouble(@"NPLyricsFontSize", 13.0);
         cfgLyricY = npPrefDouble(@"NPLyricsOffset", 0.0);
+        // v0.1.74: 时间条样式
+        cfgTimeW = npPrefDouble(@"NPTimeWidth", 111.7);
+        cfgTimeH = npPrefDouble(@"NPTimeHeight", 7);
+        id pc = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)@"NPTimePlayColor", (__bridge CFStringRef)CCVBundleID);
+        id rc = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)@"NPTimeRestColor", (__bridge CFStringRef)CCVBundleID);
+        cfgTimePlayColor = [pc isKindOfClass:[NSString class]] ? pc : nil;
+        cfgTimeRestColor = [rc isKindOfClass:[NSString class]] ? rc : nil;
     } @catch (NSException *e) {}
 }
 
@@ -517,20 +529,45 @@ static NSArray *npParseLyrics(NSString *path) {
     return gNPLyricLines;
 }
 
+// v0.1.74: 音乐 App 会把"正在滚动的歌词行"塞进 MediaRemote 的 title（每 2-3 秒变一次），
+// 完整 title 永远匹配不到歌词文件名。改为把 title/artist 按分隔符拆成候选片段，
+// 任一片段与歌词文件名互相包含即得分，取最高分。
 static NSString *npFindLyricsPath(void) {
     if (!gNPTitle.length) return nil;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:CCVLyricsDir error:nil];
-    NSString *t = npNorm(gNPTitle), *a = npNorm(gNPArtist);
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    if (gNPTitle.length) [cands addObject:gNPTitle];
+    if (gNPArtist.length) [cands addObject:gNPArtist];
+    NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@"-—–_()（）[]【】|/·:：,，"];
+    for (NSString *src in @[gNPTitle ?: @"", gNPArtist ?: @""]) {
+        for (NSString *part in [src componentsSeparatedByCharactersInSet:seps]) {
+            NSString *p = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (p.length >= 2) [cands addObject:p];
+        }
+    }
     NSString *best = nil;
     int bestScore = 0;
     for (NSString *f in files) {
         if (![f.pathExtension.lowercaseString isEqualToString:@"lrc"]) continue;
-        NSString *n = npNorm(f);
+        NSString *n = npNorm([f stringByDeletingPathExtension]); // 去掉 .lrc 再比
         int score = 0;
-        if (t.length && [n containsString:t]) score += 2;
-        if (a.length && [n containsString:a]) score += 1;
+        for (NSString *c in cands) {
+            NSString *cc = npNorm(c);
+            if (cc.length < 2) continue;
+            if ([n containsString:cc]) score += 3;
+            else if (n.length >= 2 && [cc containsString:n]) score += 3;
+        }
         if (score > bestScore) { bestScore = score; best = f; }
+    }
+    if (bestScore == 0) {
+        static NSTimeInterval lastNoMatch = 0;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - lastNoMatch > 10) {
+            lastNoMatch = now;
+            CCVLog(@"np-bg: 歌词未匹配到文件 title=%@ artist=%@ 目录lrc数=%lu",
+                   gNPTitle, gNPArtist, (unsigned long)files.count);
+        }
     }
     return best ? [CCVLyricsDir stringByAppendingPathComponent:best] : nil;
 }
@@ -592,6 +629,61 @@ static void npUpdateLyricsText(void) {
                 if (![lb.attributedText isEqualToAttributedString:attr]) lb.attributedText = attr;
             } else if (lb.text.length || lb.attributedText.length) {
                 lb.text = @"";
+            }
+        }
+    } @catch (NSException *e) {}
+}
+
+// v0.1.74: hex 颜色串 "#RRGGBB" → UIColor
+static UIColor *npColorFromHex(NSString *hex) {
+    if (!hex || hex.length < 7 || [hex characterAtIndex:0] != '#') return nil;
+    unsigned int rgb = 0;
+    if ([[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&rgb]) {
+        return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                               green:((rgb >> 8) & 0xFF) / 255.0
+                                blue:(rgb & 0xFF) / 255.0 alpha:1.0];
+    }
+    return nil;
+}
+
+// v0.1.74: 时间进度条样式——改 MRUSlider 的 frame 宽高 + 内部轨道/填充颜色。
+// MRUSlider 结构（探测实测）：3 个 UIView 子层（轨底/填充/滑块），宽度随进度变化。
+static void npApplyTimeStyle(UIView *timeView) {
+    @try {
+        for (UIView *sub in [timeView subviews]) {
+            if (![NSStringFromClass([sub class]) containsString:@"MRUSlider"]) continue;
+            // 宽度/高度（保持左上角原点，只改尺寸）
+            CGRect f = sub.frame;
+            CGFloat w = cfgTimeW > 0 ? (CGFloat)cfgTimeW : f.size.width;
+            CGFloat h = cfgTimeH > 0 ? (CGFloat)cfgTimeH : f.size.height;
+            CGSize want = CGSizeMake(w, h);
+            if (!CGSizeEqualToSize(f.size, want)) {
+                f.size = want;
+                sub.frame = f;
+            }
+            // 颜色：遍历 MRUSlider 子层——区分轨底/填充。
+            // 用宽度区分：填充层宽度随播放进度变（0~w），轨底通常是满宽。
+            UIColor *play = npColorFromHex(cfgTimePlayColor);
+            UIColor *rest = npColorFromHex(cfgTimeRestColor);
+            if (play || rest) {
+                NSArray *kids = [sub subviews];
+                // 收集所有 UIView 子层（排除 UILabel）
+                NSMutableArray *bars = [NSMutableArray array];
+                for (UIView *k in kids) {
+                    if ([k isKindOfClass:[UILabel class]]) continue;
+                    if ([k isKindOfClass:[UIView class]]) [bars addObject:k];
+                }
+                // 按宽度排序：最宽的=轨底(rest)，其余=填充(play)
+                NSArray *sorted = [bars sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+                    return [@(a.bounds.size.width) compare:@(b.bounds.size.width)];
+                }];
+                for (NSUInteger i = 0; i < sorted.count; i++) {
+                    UIView *bar = sorted[i];
+                    UIColor *c = (i == sorted.count - 1) ? rest : play; // 最宽=轨底
+                    if (c && !CGColorEqualToColor(bar.backgroundColor.CGColor, c.CGColor)) {
+                        bar.backgroundColor = c;
+                    }
+                }
             }
         }
     } @catch (NSException *e) {}
@@ -687,7 +779,10 @@ static void npApplyControls(UIView *npView) {
             NSString *c = NSStringFromClass([sub class]);
             if ([c containsString:@"NowPlayingHeaderView"])          npApplyControlToView(sub, 0);
             else if ([c containsString:@"TransportControlsView"])    npApplyControlToView(sub, 1);
-            else if ([c containsString:@"TimeControlsView"])         npApplyControlToView(sub, 2);
+            else if ([c containsString:@"TimeControlsView"]) {
+                npApplyControlToView(sub, 2);
+                npApplyTimeStyle(sub); // v0.1.74: 进度条宽高 + 颜色
+            }
             else if ([c containsString:@"VolumeControlsView"])       npApplyControlToView(sub, 3);
             else if ([c containsString:@"ArtworkView"])              npApplyControlToView(sub, 4);
         }

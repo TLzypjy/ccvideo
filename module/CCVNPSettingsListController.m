@@ -4,6 +4,9 @@
 #import "CCVideoSettingsListController.h" // CCVRowCell（主页验证过的统一行 cell）
 #include <math.h>
 
+// v0.1.74: 时间条颜色名映射（定义在后面，这里前置声明供 specifiers 使用）
+static NSString *CVTimeColorName(NSString *hex);
+
 // iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
 // 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
 @interface UIDocumentPickerViewController (CCVLegacy)
@@ -512,6 +515,8 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
             [self openLayoutEditor:spec];
         } else if ([[spec propertyForKey:@"isLyricsImport"] boolValue]) {
             [self openLyricsImport:spec];
+        } else if ([[spec propertyForKey:@"isTimeColor"] boolValue]) {
+            [self pickTimeColor:spec];
         }
     } @catch (NSException *e) {}
 }
@@ -608,6 +613,11 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     }
     if (spec && [[spec propertyForKey:@"isLyricsImport"] boolValue]) {
         [self openLyricsImport:spec];
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        return;
+    }
+    if (spec && [[spec propertyForKey:@"isTimeColor"] boolValue]) {
+        [self pickTimeColor:spec];
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
         return;
     }
@@ -709,6 +719,46 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         lyImport.buttonAction = @selector(openLyricsImport:);
         [specs addObject:lyImport];
 
+        // 时间进度条样式（v0.1.74）
+        PSSpecifier *gTime = [PSSpecifier preferenceSpecifierNamed:@"时间进度条"
+                target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
+        [gTime setProperty:@"调整进度条的长度、粗细和颜色。宽度=横向长度，高度=粗细；颜色即时生效。" forKey:@"footerText"];
+        [specs addObject:gTime];
+        PSSpecifier *tw = [PSSpecifier preferenceSpecifierNamed:@"进度条长度"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [tw setProperty:@"NPTimeWidth" forKey:@"npKey"];
+        [tw setProperty:@(5) forKey:@"npTag"];
+        [tw setProperty:@40 forKey:@"npMin"];
+        [tw setProperty:@170 forKey:@"npMax"];
+        [tw setProperty:@111.7 forKey:@"npDefault"];
+        [tw setProperty:@"%.0f" forKey:@"npFmt"];
+        [tw setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+        [specs addObject:tw];
+        PSSpecifier *th = [PSSpecifier preferenceSpecifierNamed:@"进度条粗细"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [th setProperty:@"NPTimeHeight" forKey:@"npKey"];
+        [th setProperty:@(6) forKey:@"npTag"];
+        [th setProperty:@3 forKey:@"npMin"];
+        [th setProperty:@20 forKey:@"npMax"];
+        [th setProperty:@7 forKey:@"npDefault"];
+        [th setProperty:@"%.0f" forKey:@"npFmt"];
+        [th setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+        [specs addObject:th];
+        PSSpecifier *pc = [PSSpecifier preferenceSpecifierNamed:[self timeColorNameForKey:@"NPTimePlayColor"]
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [pc setProperty:@YES forKey:@"isTimeColor"];
+        [pc setProperty:@"NPTimePlayColor" forKey:@"npKey"];
+        [pc setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        pc.buttonAction = @selector(pickTimeColor:);
+        [specs addObject:pc];
+        PSSpecifier *rc = [PSSpecifier preferenceSpecifierNamed:[self timeColorNameForKey:@"NPTimeRestColor"]
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [rc setProperty:@YES forKey:@"isTimeColor"];
+        [rc setProperty:@"NPTimeRestColor" forKey:@"npKey"];
+        [rc setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        rc.buttonAction = @selector(pickTimeColor:);
+        [specs addObject:rc];
+
         _specifiers = specs;
     }
     return _specifiers;
@@ -733,16 +783,60 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     CCVPostDarwin(CCVDarwinSettingsChanged);
 }
 
-// 歌词字号/位置滑杆回调（tag 3=字号 4=位置；0~2 属于布局编辑页）
+// 歌词字号/位置滑杆回调（tag 3=字号 4=位置 5=进度条长度 6=进度条粗细；0~2 属于布局编辑页）
 - (void)npSliderChanged:(UISlider *)sl {
     NSString *key = nil;
     if (sl.tag == 3) key = @"NPLyricsFontSize";
     else if (sl.tag == 4) key = @"NPLyricsOffset";
+    else if (sl.tag == 5) key = @"NPTimeWidth";
+    else if (sl.tag == 6) key = @"NPTimeHeight";
     else return;
     [CCVPrefs() setDouble:sl.value forKey:key];
     [CCVPrefs() synchronize];
     CCVLog(@"np-settings: %@ -> %.1f", key, sl.value);
     CCVPostDarwin(CCVDarwinSettingsChanged);
+}
+
+// v0.1.74: 时间条颜色选项
+static NSArray<NSString *> *CVTimeColorHexes(void) {
+    return @[@"#FFFFFF", @"#FF3B30", @"#FF9500", @"#FFCC00", @"#34C759",
+             @"#00C7BE", @"#007AFF", @"#5856D6", @"#AF52DE", @"#FF2D55",
+             @"#8E8E93", @"#000000"];
+}
+static NSString *CVTimeColorName(NSString *hex) {
+    NSDictionary *m = @{@"#FFFFFF":@"白色", @"#FF3B30":@"红色", @"#FF9500":@"橙色", @"#FFCC00":@"黄色",
+                        @"#34C759":@"绿色", @"#00C7BE":@"青色", @"#007AFF":@"蓝色", @"#5856D6":@"紫色",
+                        @"#AF52DE":@"粉紫", @"#FF2D55":@"玫红", @"#8E8E93":@"灰色", @"#000000":@"黑色"};
+    return m[hex] ?: @"系统默认";
+}
+- (NSString *)timeColorNameForKey:(NSString *)key {
+    NSString *hex = [CCVPrefs() objectForKey:key];
+    return [NSString stringWithFormat:@"%@：%@", [key isEqualToString:@"NPTimePlayColor"] ? @"已播放颜色" : @"未播放轨道颜色",
+            [hex isKindOfClass:[NSString class]] ? CVTimeColorName(hex) : @"系统默认"];
+}
+- (void)pickTimeColor:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"npKey"];
+    if (!key.length) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:CVTimeColorName([CCVPrefs() objectForKey:key])
+                                                               message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *hex in CVTimeColorHexes()) {
+        [ac addAction:[UIAlertAction actionWithTitle:CVTimeColorName(hex) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [CCVPrefs() setObject:hex forKey:key];
+            [CCVPrefs() synchronize];
+            CCVPostDarwin(CCVDarwinSettingsChanged);
+            [self reloadSpecifiers];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"恢复系统默认" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [CCVPrefs() removeObjectForKey:key];
+        [CCVPrefs() synchronize];
+        CCVPostDarwin(CCVDarwinSettingsChanged);
+        [self reloadSpecifiers];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = self.view;
+    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 // 控件布局统一页入口
