@@ -2,6 +2,7 @@
 #import "CCVideoPrefs.h"
 #import "CCVideoLibraryViewController.h"
 #import "CCVideoSettingsListController.h" // CCVRowCell（主页验证过的统一行 cell）
+#include <math.h>
 
 // iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
 // 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
@@ -134,17 +135,24 @@
 
 @end
 
-// ---------- 滑杆行 cell：标题 + UISlider + 数值（控件布局/歌词设置用） ----------
-@interface CCVSliderRowCell : PSTableCell
+// ---------- 滑杆行 cell：两行式（标题+数值输入框 / 整行滑杆），控件布局/歌词设置用 ----------
+// v0.1.64：滑条之前拖不动（PSTableCell 基类吃掉触摸，分段按钮 cell 有 hitTest 所以能点），
+// 这里显式把滑杆/输入框区域的触摸交给它们；数值改为可输入，滑杆占满整行宽度。
+@interface CCVSliderRowCell : PSTableCell <UITextFieldDelegate>
 @property (nonatomic, strong) UILabel *rowTitle;
-@property (nonatomic, strong) UILabel *valueLabel;
+@property (nonatomic, strong) UITextField *valueField;
 @property (nonatomic, strong) UISlider *slider;
 @property (nonatomic, strong) PSSpecifier *ccvSpec;
 @property (nonatomic, copy) NSString *fmt;
++ (CGFloat)preferredHeight;
 - (void)sliderValueChanged:(UISlider *)sl;
 @end
 
 @implementation CCVSliderRowCell
+
++ (CGFloat)preferredHeight {
+    return 72;
+}
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier specifier:(PSSpecifier *)specifier {
     if (self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier]) {
@@ -153,6 +161,7 @@
         self.contentView.userInteractionEnabled = YES;
         self.textLabel.text = @"";
         self.textLabel.hidden = YES;
+        if (self.detailTextLabel) self.detailTextLabel.hidden = YES;
 
         NSString *key = [specifier propertyForKey:@"npKey"];
         double def = [[specifier propertyForKey:@"npDefault"] doubleValue];
@@ -171,15 +180,18 @@
         _rowTitle.userInteractionEnabled = NO;
         [self.contentView addSubview:_rowTitle];
 
-        _valueLabel = [[UILabel alloc] init];
-        _valueLabel.font = [UIFont systemFontOfSize:11];
-        _valueLabel.textAlignment = NSTextAlignmentRight;
-        _valueLabel.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
-            return t.userInterfaceStyle == UIUserInterfaceStyleDark
-                ? [UIColor colorWithWhite:0.6 alpha:1.0] : [UIColor colorWithWhite:0.45 alpha:1.0];
-        }];
-        _valueLabel.userInteractionEnabled = NO;
-        [self.contentView addSubview:_valueLabel];
+        // 数值可精确输入：浅灰圆角底，点击弹数字键盘（含负号），回车/离焦即保存
+        _valueField = [[UITextField alloc] init];
+        _valueField.font = [UIFont systemFontOfSize:12];
+        _valueField.textAlignment = NSTextAlignmentCenter;
+        _valueField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        _valueField.returnKeyType = UIReturnKeyDone;
+        _valueField.borderStyle = UITextBorderStyleRoundedRect;
+        _valueField.autocorrectionType = UITextAutocorrectionTypeNo;
+        _valueField.spellCheckingType = UITextSpellCheckingTypeNo;
+        _valueField.delegate = self;
+        [_valueField addTarget:self action:@selector(valueFieldDidEnd:) forControlEvents:UIControlEventEditingDidEnd];
+        [self.contentView addSubview:_valueField];
 
         _slider = [[UISlider alloc] init];
         _slider.minimumValue = [[specifier propertyForKey:@"npMin"] floatValue];
@@ -198,9 +210,42 @@
     return self;
 }
 
+// 关键：触摸必须直接落到滑杆/输入框，否则被 PSTableCell 基类吃掉（v0.1.64）
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    NSArray *ctrls = @[self.slider, self.valueField];
+    for (UIView *v in ctrls) {
+        if (!v || v.hidden) continue;
+        CGPoint local = [self convertPoint:point toView:v];
+        if ([v pointInside:local withEvent:event]) return v;
+    }
+    return [super hitTest:point withEvent:event];
+}
+
 // 数值标签跟手刷新（保存由 target 的 npSliderChanged 负责）
 - (void)sliderValueChanged:(UISlider *)sl {
-    self.valueLabel.text = [NSString stringWithFormat:self.fmt ?: @"%.2f", sl.value];
+    if (!self.valueField.isEditing) {
+        self.valueField.text = [NSString stringWithFormat:self.fmt ?: @"%.2f", sl.value];
+    }
+}
+
+// 精确数值输入：钳制到范围后同步滑杆并触发保存（复用 npSliderChanged:，tag 保持键映射）
+- (void)valueFieldDidEnd:(UITextField *)tf {
+    double v = tf.text.length ? [tf.text doubleValue] : self.slider.value;
+    double mn = self.slider.minimumValue, mx = self.slider.maximumValue;
+    if (isnan(v)) v = self.slider.value;
+    if (v < mn) v = mn;
+    if (v > mx) v = mx;
+    self.slider.value = (float)v;
+    [self sliderValueChanged:self.slider];
+    id target = [self.ccvSpec target];
+    if (target && [target respondsToSelector:@selector(npSliderChanged:)]) {
+        [target performSelector:@selector(npSliderChanged:) withObject:self.slider];
+    }
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)tf {
+    [tf resignFirstResponder];
+    return NO;
 }
 
 - (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
@@ -218,10 +263,10 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
-    CGFloat h = self.contentView.bounds.size.height;
-    _rowTitle.frame = CGRectMake(16, (h - 16) / 2, 92, 16);
-    _slider.frame = CGRectMake(112, (h - 31) / 2, w - 196, 31);
-    _valueLabel.frame = CGRectMake(w - 78, (h - 14) / 2, 62, 14);
+    // 第一行：标题（左）+ 数值输入框（右）；第二行：滑杆占满整行（左右各留 16pt）
+    _rowTitle.frame = CGRectMake(16, 8, w - 100, 16);
+    _valueField.frame = CGRectMake(w - 76, 4, 60, 24);
+    _slider.frame = CGRectMake(16, 36, w - 32, 31);
 }
 
 @end
@@ -243,7 +288,7 @@ static NSString * const npLayoutCtrlKeys[6] = {@"Header", @"Transport", @"Time",
         [specs addObject:g0];
 
         NSArray<NSString *> *ctrlNames = @[@"歌名标题", @"播放/切歌按钮", @"进度时间", @"音量条", @"专辑封面", @"输出设备按钮"];
-        NSArray<NSString *> *rowNames = @[@"大小", @"横向位置 X", @"纵向位置 Y"];
+        NSArray<NSString *> *rowNames = @[@"控件大小", @"横向位置", @"纵向位置"];
         NSArray<NSString *> *suffixes = @[@"Scale", @"X", @"Y"];
         NSArray<NSString *> *fmts = @[@"%.2f", @"%.0f", @"%.0f"];
         NSArray *mins = @[@0.5, @(-100), @(-100)];
@@ -279,6 +324,27 @@ static NSString * const npLayoutCtrlKeys[6] = {@"Header", @"Transport", @"Time",
     [CCVPrefs() setDouble:sl.value forKey:key];
     [CCVPrefs() synchronize];
     CCVPostDarwin(CCVDarwinSettingsChanged);
+}
+
+// 布局页 specifier 映射（组=节，其余=行），用于行高判断
+- (PSSpecifier *)ccvLayoutSpecifierAtIndexPath:(NSIndexPath *)indexPath {
+    NSArray *specs = [self specifiers];
+    NSInteger section = -1, row = 0;
+    for (PSSpecifier *s in specs) {
+        if (s.cellType == PSGroupCell) { section++; row = 0; continue; }
+        if (section == indexPath.section && row == indexPath.row) return s;
+        row++;
+    }
+    return nil;
+}
+
+// 滑杆行两行式需要更高行高（+preferredHeightForSpecifier: 在 iOS16 不可靠，直接 here）
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *s = [self ccvLayoutSpecifierAtIndexPath:indexPath];
+    if (s && [s propertyForKey:@"cellClass"] == [CCVSliderRowCell class]) {
+        return [CCVSliderRowCell preferredHeight];
+    }
+    return [super tableView:tableView heightForRowAtIndexPath:indexPath];
 }
 
 @end
@@ -353,6 +419,15 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         row++;
     }
     return nil;
+}
+
+// 歌词字号/位置是两行式滑杆，需要更高行高
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self ccvSpecifierAtIndexPath:indexPath];
+    if (spec && [spec propertyForKey:@"cellClass"] == [CCVSliderRowCell class]) {
+        return [CCVSliderRowCell preferredHeight];
+    }
+    return [super tableView:tableView heightForRowAtIndexPath:indexPath];
 }
 
 // 复用修正：按最新映射刷新 cell 的 specifier/样式（防 PS 复用池串位）
