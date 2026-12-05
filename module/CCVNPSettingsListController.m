@@ -504,7 +504,8 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
                NSStringFromClass([realCell class]),
                NSStringFromCGPoint([g locationInView:tv]));
         if (!spec) return;
-        if ([self handleSwitchSpecifier:spec indexPath:ip tableView:tv]) return;
+        CGPoint ptInTv = [g locationInView:tv];
+        if ([self handleSwitchSpecifier:spec indexPath:ip tableView:tv point:ptInTv]) return;
         if ([[spec propertyForKey:@"isLibrary"] boolValue]) {
             [self openLibrary:spec];
         } else if ([[spec propertyForKey:@"isLayoutCtrl"] boolValue]) {
@@ -515,15 +516,25 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     } @catch (NSException *e) {}
 }
 
-// v0.1.71：开关切换统一在控制器处理（cell 内触摸 iOS16 全部无效）。
-// 命中开关行 → 翻转偏好 + 发通知 + 刷新该行；返回 YES 表示已消费这次点击。
-- (BOOL)handleSwitchSpecifier:(PSSpecifier *)spec indexPath:(NSIndexPath *)ip tableView:(UITableView *)tv {
+// v0.1.72：开关只在"点在开关本身"时切换（用户要求，不要点整行）。
+// 判断方式：取可见 cell 的 toggle.frame，转换到 tableView 坐标系，点击点必须落在这个框内（略微放宽）。
+- (BOOL)handleSwitchSpecifier:(PSSpecifier *)spec indexPath:(NSIndexPath *)ip tableView:(UITableView *)tv point:(CGPoint)ptInTv {
     NSString *key = [spec propertyForKey:@"npKey"];
-    // 只认开关的 7 个键，避免误伤滑杆/分段（不依赖 cellClass 属性，iOS16 读出可能是字符串）
     static NSArray *switchKeys = nil;
     if (!switchKeys) switchKeys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowTime",
                                     @"NPShowVolume", @"NPShowArtwork", @"NPShowRoute", @"NPLyricsEnabled"];
     if (key.length == 0 || ![switchKeys containsObject:key]) return NO;
+
+    // 命中检测：点击必须落在开关 frame 内（左右各放宽 6pt 容错）
+    CCVSwitchRowCell *sc = (CCVSwitchRowCell *)[tv cellForRowAtIndexPath:ip];
+    if (![sc isKindOfClass:[CCVSwitchRowCell class]]) return NO;
+    CGRect swFrame = [sc.toggle convertRect:sc.toggle.bounds toView:tv];
+    swFrame = CGRectInset(swFrame, -6, -4);
+    if (!CGRectContainsPoint(swFrame, ptInTv)) {
+        CCVLog(@"np-tap: 点在非开关区域，忽略 (pt=%@ switchFrame=%@)", NSStringFromCGPoint(ptInTv), NSStringFromCGRect(swFrame));
+        return NO;
+    }
+
     // 防抖：fallbackTap 和 didSelect 可能同时触发同一次点击
     NSTimeInterval now = [[NSDate date] timeIntervalSinceReferenceDate];
     if (now - self.ccvLastRowActionAt < 0.25) return YES;
@@ -536,14 +547,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     [CCVPrefs() synchronize];
     CCVLog(@"np-switch: %@ -> %@", key, !on ? @"ON" : @"OFF");
     CCVPostDarwin(CCVDarwinSettingsChanged);
-
-    // 刷新这一行的开关显示：优先直接改可见 cell 的 toggle，避免 reload 时机问题
-    CCVSwitchRowCell *sc = (CCVSwitchRowCell *)[tv cellForRowAtIndexPath:ip];
-    if ([sc isKindOfClass:[CCVSwitchRowCell class]]) {
-        [sc applySwitchSpecifier:spec];
-    } else if (tv && ip) {
-        [tv reloadRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationNone];
-    }
+    [sc applySwitchSpecifier:spec]; // 直接改可见 cell 的开关显示
     return YES;
 }
 
@@ -590,10 +594,8 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self ccvSpecifierAtIndexPath:indexPath];
     CCVLog(@"np-tap: didSelect key=%@ cell=%@", [spec propertyForKey:@"npKey"] ?: @"(nil)", NSStringFromClass([spec propertyForKey:@"cellClass"]));
-    if (spec && [self handleSwitchSpecifier:spec indexPath:indexPath tableView:tableView]) {
-        [tableView deselectRowAtIndexPath:indexPath animated:NO];
-        return;
-    }
+    // v0.1.72：开关不在这里处理（didSelect 无点击坐标，会导致点整行也切换）；
+    // 开关只走 fallbackTap 的"点在开关 frame 内"判断。
     if (spec && [[spec propertyForKey:@"isLibrary"] boolValue]) {
         [self openLibrary:spec];
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
