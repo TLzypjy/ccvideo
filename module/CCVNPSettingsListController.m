@@ -135,6 +135,25 @@
 
 @end
 
+// 小圆点 thumb：系统默认太大（几乎跟行高一样），画一个直径 14pt 的白色圆点
+static UIImage *CCVSmallSliderThumb(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGFloat d = 14, pad = 4, side = d + pad * 2;
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), NO, 0);
+        CGContextRef ctx = UIGraphicsGetCurrentContext();
+        CGContextSetShadowWithColor(ctx, CGSizeMake(0, 1), 2,
+                                    [UIColor colorWithWhite:0 alpha:0.25].CGColor);
+        UIBezierPath *p = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(pad, pad, d, d)];
+        [[UIColor whiteColor] setFill];
+        [p fill];
+        img = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    });
+    return img;
+}
+
 // ---------- 滑杆行 cell：单行式（标题左 / 滑杆中 / 数值输入框右），控件布局/歌词设置用 ----------
 // v0.1.64：滑条拖不动是 PSTableCell 基类吃掉触摸（分段按钮 cell 有 hitTest 所以能点），
 // 这里显式把滑杆/输入框区域的触摸交给它们；数值改为可输入。
@@ -197,6 +216,9 @@
         _slider = [[UISlider alloc] init];
         _slider.minimumValue = [[specifier propertyForKey:@"npMin"] floatValue];
         _slider.maximumValue = [[specifier propertyForKey:@"npMax"] floatValue];
+        UIImage *thumb = CCVSmallSliderThumb();
+        [_slider setThumbImage:thumb forState:UIControlStateNormal];
+        [_slider setThumbImage:thumb forState:UIControlStateHighlighted];
         _slider.continuous = YES;
         _slider.value = (float)val;
         _slider.tag = [[specifier propertyForKey:@"npTag"] integerValue]; // 回调区分键
@@ -293,7 +315,8 @@ static NSString * const npLayoutCtrlKeys[6] = {@"Header", @"Transport", @"Time",
         NSArray<NSString *> *rowNames = @[@"控件大小", @"横向位置", @"纵向位置"];
         NSArray<NSString *> *suffixes = @[@"Scale", @"X", @"Y"];
         NSArray<NSString *> *fmts = @[@"%.2f", @"%.0f", @"%.0f"];
-        NSArray *mins = @[@0.5, @(-100), @(-100)];
+        // 大小范围 0~2.0：默认 1.00 正好在正中，与横向/纵向位置(默认 0 居中)一致
+        NSArray *mins = @[@0.0, @(-100), @(-100)];
         NSArray *maxs = @[@2.0, @100, @100];
         NSArray *defs = @[@1.0, @0, @0];
         for (NSUInteger g = 0; g < ctrlNames.count; g++) {
