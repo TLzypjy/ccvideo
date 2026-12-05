@@ -589,7 +589,7 @@ static void npApplyControlToView(UIView *cv, int idx) {
 // v0.1.60: 递归扫描模块容器里所有层级的"输出设备/AirPlay"按钮——
 // 它可能是 MRUTransportButton（探测日志里 Header 内有 frame={{113,-5},{44,44}} 的两个），
 // 也可能是 MRUControlCenterButton 的嵌套子视图，固定在 superview 第一层找不到。
-static const char kNPRouteOrigHiddenKey;
+// v0.1.61: 显示时同时点亮 alpha——系统没歌时把这些按钮 alpha 压到 0，只开 hidden 看不见
 static void npScanRouteButtons(UIView *v, int depth) {
     if (!v || depth > 8) return;
     for (UIView *sub in [v subviews]) {
@@ -598,19 +598,17 @@ static void npScanRouteButtons(UIView *v, int depth) {
                           [c containsString:@"OutputDevice"] ||
                           [c containsString:@"RouteButton"] ||
                           [c containsString:@"RouteView"] ||
-                          // Header 内右上角 frame x>90 的 MRUTransportButton（AirPlay 路由按钮）
-                          ([c containsString:@"MRUTransportButton"] && CGRectGetMinX(sub.frame) > 90);
+                          [c containsString:@"RouteLabel"] ||
+                          // Header 内右上角的 MRUTransportButton（AirPlay 路由按钮，y<0 区分播放键）
+                          ([c containsString:@"MRUTransportButton"] &&
+                           CGRectGetMinX(sub.frame) > 90 && CGRectGetMinY(sub.frame) < 0);
         if (isRouteBtn) {
-            // 记住系统原始 hidden，显示时还原（不破坏系统自己的隐藏逻辑）；不套 transform
-            if (!objc_getAssociatedObject(sub, &kNPRouteOrigHiddenKey)) {
-                objc_setAssociatedObject(sub, &kNPRouteOrigHiddenKey,
-                                         @(sub.hidden), OBJC_ASSOCIATION_RETAIN);
-            }
             if (!npWantVisible() || !cfgShow[5]) {
-                sub.hidden = YES;
+                sub.hidden = YES; // 隐藏 = 所有控件一起藏
             } else {
-                NSNumber *orig = objc_getAssociatedObject(sub, &kNPRouteOrigHiddenKey);
-                sub.hidden = orig ? orig.boolValue : NO;
+                sub.hidden = NO;
+                // 右上角图标（y<0）：系统把 alpha 压到 0，显示模式强制点亮
+                if (CGRectGetMinY(sub.frame) < 0 && sub.alpha < 0.05) sub.alpha = 1;
             }
         }
         npScanRouteButtons(sub, depth + 1);
