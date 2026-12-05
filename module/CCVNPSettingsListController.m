@@ -298,26 +298,96 @@ static UIImage *CCVSmallSliderThumb(void) {
 // ---------- 控件布局统一页（v0.1.63：所有控件的大小/X/Y 在一个页面调，不用来回换页） ----------
 // tag 编码：组索引*3 + 滑杆索引（0=Scale 1=X 2=Y），npSliderChanged 反查
 static NSString * const npLayoutCtrlKeys[6] = {@"Header", @"Transport", @"Time", @"Volume", @"Artwork", @"Route"};
-@interface CCVCtrlLayoutListController : PSListController
+@interface CCVCtrlLayoutListController : PSListController <UIGestureRecognizerDelegate>
 @end
 
 @implementation CCVCtrlLayoutListController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    // iOS16 cell 触摸链不可靠，挂根视图兜底手势（与主控制器同款）
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                          action:@selector(layoutFallbackTap:)];
+    tap.cancelsTouchesInView = NO;
+    tap.delegate = self;
+    [self.view addGestureRecognizer:tap];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
+    return YES;
+}
+
+static UITableView *CCVLayoutFindTableView(UIView *root) {
+    if (!root) return nil;
+    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
+    for (UIView *sub in root.subviews) {
+        UITableView *t = CCVLayoutFindTableView(sub);
+        if (t) return t;
+    }
+    return nil;
+}
+
+- (void)layoutFallbackTap:(UITapGestureRecognizer *)g {
+    @try {
+        if (g.state != UIGestureRecognizerStateEnded) return;
+        UITableView *tv = CCVLayoutFindTableView(self.view);
+        if (!tv) return;
+        NSIndexPath *ip = [tv indexPathForRowAtPoint:[g locationInView:tv]];
+        if (!ip) return;
+        PSSpecifier *spec = [self ccvLayoutSpecifierAtIndexPath:ip];
+        if (spec && [[spec propertyForKey:@"isResetLayout"] boolValue]) [self resetLayout:spec];
+    } @catch (NSException *e) {}
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    PSSpecifier *spec = [self ccvLayoutSpecifierAtIndexPath:ip];
+    if (spec && [[spec propertyForKey:@"isResetLayout"] boolValue]) {
+        [self resetLayout:spec];
+        [tv deselectRowAtIndexPath:ip animated:YES];
+        return;
+    }
+    [super tableView:tv didSelectRowAtIndexPath:ip];
+}
+
+- (void)resetLayout:(PSSpecifier *)spec {
+    NSArray<NSString *> *suffixes = @[@"Scale", @"X", @"Y"];
+    NSArray *defs = @[@1.0, @0, @0];
+    for (NSUInteger g = 0; g < 6; g++) {
+        for (NSUInteger j = 0; j < 3; j++) {
+            NSString *key = [NSString stringWithFormat:@"NPLayout_%@_%@", npLayoutCtrlKeys[g], suffixes[j]];
+            [CCVPrefs() setDouble:[defs[j] doubleValue] forKey:key];
+        }
+    }
+    [CCVPrefs() synchronize];
+    CCVPostDarwin(CCVDarwinSettingsChanged);
+    [self reloadSpecifiers];
+    CCVLog(@"np-layout: 恢复默认布局完成");
+}
 
 - (NSMutableArray *)specifiers {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
         PSSpecifier *g0 = [PSSpecifier preferenceSpecifierNamed:@""
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [g0 setProperty:@"所有控件的大小与位置在这一页统一调整。大小为缩放倍数，位置为相对默认位置的偏移像素（上/左为负，下/右为正）。修改即时生效。" forKey:@"footerText"];
+        [g0 setProperty:@"所有控件的大小与位置在这一页统一调整。大小为缩放倍数，位置为相对默认位置的偏移像素（上/左为负，下/右为正，范围 ±40）。修改即时生效。控件跑没了就点下面的恢复默认。" forKey:@"footerText"];
         [specs addObject:g0];
+
+        // 恢复默认布局（一键清零所有控件的大小/位置偏移）
+        PSSpecifier *resetRow = [PSSpecifier preferenceSpecifierNamed:@"恢复默认布局（控件不见了点这里）"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [resetRow setProperty:@YES forKey:@"isResetLayout"];
+        [resetRow setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        resetRow.buttonAction = @selector(resetLayout:);
+        [specs addObject:resetRow];
 
         NSArray<NSString *> *ctrlNames = @[@"歌名标题", @"播放/切歌按钮", @"进度时间", @"音量条", @"专辑封面", @"输出设备按钮"];
         NSArray<NSString *> *rowNames = @[@"控件大小", @"横向位置", @"纵向位置"];
         NSArray<NSString *> *suffixes = @[@"Scale", @"X", @"Y"];
         NSArray<NSString *> *fmts = @[@"%.2f", @"%.0f", @"%.0f"];
         // 大小范围 0~2.0：默认 1.00 正好在正中，与横向/纵向位置(默认 0 居中)一致
-        NSArray *mins = @[@0.0, @(-100), @(-100)];
-        NSArray *maxs = @[@2.0, @100, @100];
+        // 位置范围 ±40：控制中心模块就这么大，超出会把控件推出可视区
+        NSArray *mins = @[@0.0, @(-40), @(-40)];
+        NSArray *maxs = @[@2.0, @40, @40];
         NSArray *defs = @[@1.0, @0, @0];
         for (NSUInteger g = 0; g < ctrlNames.count; g++) {
             PSSpecifier *gh = [PSSpecifier preferenceSpecifierNamed:ctrlNames[g]

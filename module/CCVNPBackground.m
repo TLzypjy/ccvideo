@@ -579,7 +579,11 @@ static BOOL npWantVisible(void) {
 static const char kNPLastOffsetKey;
 static const char kNPAppliedCenterKey;
 static void npApplyOffsetToView(UIView *v, int idx) {
+    // v0.1.68: 钳制偏移到 ±40——控制中心模块就这么大，之前测试存的 ±100 极值
+    // 会把控件推出可视区（表现为"只有右上角没调过的按钮还在"）。
     CGFloat dx = (CGFloat)cfgX[idx], dy = (CGFloat)cfgY[idx];
+    if (dx > 40) dx = 40; else if (dx < -40) dx = -40;
+    if (dy > 40) dy = 40; else if (dy < -40) dy = -40;
     NSValue *lastV = objc_getAssociatedObject(v, &kNPLastOffsetKey);
     NSValue *appliedV = objc_getAssociatedObject(v, &kNPAppliedCenterKey);
     CGPoint last = lastV ? [lastV CGPointValue] : CGPointZero;
