@@ -399,8 +399,8 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
         [gShow setProperty:@"控制播放控制模块上各控件的显示。隐藏后视频背景仍然显示。" forKey:@"footerText"];
         [specs addObject:gShow];
-        NSArray<NSString *> *names = @[@"歌名标题", @"播放/切歌按钮", @"进度时间", @"音量条", @"专辑封面"];
-        NSArray<NSString *> *keys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowTime", @"NPShowVolume", @"NPShowArtwork"];
+        NSArray<NSString *> *names = @[@"歌名标题", @"播放/切歌按钮", @"进度时间", @"音量条", @"专辑封面", @"输出设备按钮"];
+        NSArray<NSString *> *keys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowTime", @"NPShowVolume", @"NPShowArtwork", @"NPShowRoute"];
         for (NSUInteger i = 0; i < names.count; i++) {
             PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
                     target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
@@ -417,7 +417,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
         [gLayout setProperty:@"逐个调整控件的大小和位置，点击控件名进入编辑页。" forKey:@"footerText"];
         [specs addObject:gLayout];
-        NSArray<NSString *> *layoutKeys = @[@"Header", @"Transport", @"Time", @"Volume", @"Artwork"];
+        NSArray<NSString *> *layoutKeys = @[@"Header", @"Transport", @"Time", @"Volume", @"Artwork", @"Route"];
         for (NSUInteger i = 0; i < names.count; i++) {
             PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
                     target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
@@ -432,7 +432,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         // 显隐行为
         PSSpecifier *gBeh = [PSSpecifier preferenceSpecifierNamed:@"显隐行为"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gBeh setProperty:@"跟播放显隐：有歌在播时显示控件，暂停/停止后自动隐藏，点击模块可临时显示 3 秒。\n始终显示：不自动隐藏（隐藏了上面开关的控件仍然不显示）。" forKey:@"footerText"];
+        [gBeh setProperty:@"跟播放显隐：有歌在播时显示控件，没歌播放时自动隐藏；点击下方模块可切换显示/隐藏（再点一下收起）。\n始终显示：控件一直显示（上面开关关掉的控件仍不显示）。" forKey:@"footerText"];
         [specs addObject:gBeh];
         PSSpecifier *beh = [PSSpecifier preferenceSpecifierNamed:@"显隐行为"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
@@ -447,7 +447,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         PSSpecifier *ly = [PSSpecifier preferenceSpecifierNamed:@"开启歌词"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
         [ly setProperty:@"NPLyricsEnabled" forKey:@"npKey"];
-        [ly setProperty:@(5) forKey:@"npTag"];
+        [ly setProperty:@(6) forKey:@"npTag"];
         [ly setProperty:@NO forKey:@"npDefault"];
         [ly setProperty:[CCVSwitchRowCell class] forKey:@"cellClass"];
         [specs addObject:ly];
@@ -486,7 +486,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
 // 开关统一回调（switch.tag 区分行）
 - (void)npSwitchChanged:(UISwitch *)sw {
     NSArray<NSString *> *keys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowTime",
-                                  @"NPShowVolume", @"NPShowArtwork", @"NPLyricsEnabled"];
+                                  @"NPShowVolume", @"NPShowArtwork", @"NPShowRoute", @"NPLyricsEnabled"];
     if (sw.tag >= keys.count) return;
     [CCVPrefs() setBool:sw.isOn forKey:keys[sw.tag]];
     [CCVPrefs() synchronize];
