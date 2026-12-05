@@ -135,9 +135,10 @@
 
 @end
 
-// ---------- 滑杆行 cell：两行式（标题+数值输入框 / 整行滑杆），控件布局/歌词设置用 ----------
-// v0.1.64：滑条之前拖不动（PSTableCell 基类吃掉触摸，分段按钮 cell 有 hitTest 所以能点），
-// 这里显式把滑杆/输入框区域的触摸交给它们；数值改为可输入，滑杆占满整行宽度。
+// ---------- 滑杆行 cell：单行式（标题左 / 滑杆中 / 数值输入框右），控件布局/歌词设置用 ----------
+// v0.1.64：滑条拖不动是 PSTableCell 基类吃掉触摸（分段按钮 cell 有 hitTest 所以能点），
+// 这里显式把滑杆/输入框区域的触摸交给它们；数值改为可输入。
+// v0.1.65：改回单行——标题在左、输入框在右、滑杆居中（用户要求，不要横跨整行）。
 @interface CCVSliderRowCell : PSTableCell <UITextFieldDelegate>
 @property (nonatomic, strong) UILabel *rowTitle;
 @property (nonatomic, strong) UITextField *valueField;
@@ -151,7 +152,7 @@
 @implementation CCVSliderRowCell
 
 + (CGFloat)preferredHeight {
-    return 72;
+    return 48;
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier specifier:(PSSpecifier *)specifier {
@@ -263,10 +264,11 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
-    // 第一行：标题（左）+ 数值输入框（右）；第二行：滑杆占满整行（左右各留 16pt）
-    _rowTitle.frame = CGRectMake(16, 8, w - 100, 16);
-    _valueField.frame = CGRectMake(w - 76, 4, 60, 24);
-    _slider.frame = CGRectMake(16, 36, w - 32, 31);
+    CGFloat h = self.contentView.bounds.size.height;
+    // 单行：标题左 / 滑杆中 / 数值输入框右，三者垂直居中对齐
+    _rowTitle.frame = CGRectMake(16, (h - 16) / 2, 64, 16);
+    _valueField.frame = CGRectMake(w - 64, (h - 24) / 2, 56, 24);
+    _slider.frame = CGRectMake(88, (h - 31) / 2, w - 160, 31);
 }
 
 @end
