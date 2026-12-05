@@ -409,6 +409,7 @@ static void npWatchdog(void) {
 static void npPollOnce(void);
 static void npUpdateLyricsText(void);
 static void npApplyAll(void);
+static void npApplyControls(UIView *npView); // v0.1.60: 轮询里提前引用
 
 static void npPollOnce(void) {
     @try {
