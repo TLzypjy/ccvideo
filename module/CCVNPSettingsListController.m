@@ -3,9 +3,12 @@
 #import "CCVideoLibraryViewController.h"
 #import "CCVideoSettingsListController.h" // CCVRowCell（主页验证过的统一行 cell）
 #include <math.h>
+#import <objc/runtime.h>
 
 // v0.1.74: 时间条颜色名映射（定义在后面，这里前置声明供 specifiers 使用）
 static NSString *CVTimeColorName(NSString *hex);
+// v0.1.75: 系统颜色选择器（运行时调用，兼容老 SDK）
+static const char kCCVColorPickerKey;
 
 // iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
 // 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
@@ -645,13 +648,15 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
         [gShow setProperty:@"控制播放控制模块上各控件的显示。隐藏后视频背景仍然显示。" forKey:@"footerText"];
         [specs addObject:gShow];
-        NSArray<NSString *> *names = @[@"歌名标题", @"播放/切歌按钮", @"进度时间", @"音量条", @"专辑封面", @"输出设备按钮"];
-        NSArray<NSString *> *keys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowTime", @"NPShowVolume", @"NPShowArtwork", @"NPShowRoute"];
+        // v0.1.75: "进度时间"移到下面"时间进度条"分组，tag 保持 2 与 npSwitchChanged 映射一致
+        NSArray<NSString *> *names = @[@"歌名标题", @"播放/切歌按钮", @"音量条", @"专辑封面", @"输出设备按钮"];
+        NSArray<NSString *> *keys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowVolume", @"NPShowArtwork", @"NPShowRoute"];
+        NSArray *tags = @[@0, @1, @3, @4, @5];
         for (NSUInteger i = 0; i < names.count; i++) {
             PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
                     target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
             [row setProperty:keys[i] forKey:@"npKey"];
-            [row setProperty:@(i) forKey:@"npTag"];
+            [row setProperty:tags[i] forKey:@"npTag"];
             [row setProperty:@YES forKey:@"npDefault"];
             [row setProperty:[CCVSwitchRowCell class] forKey:@"cellClass"];
             row.buttonAction = nil; // 行本身不可点，只有开关
@@ -722,8 +727,17 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         // 时间进度条样式（v0.1.74）
         PSSpecifier *gTime = [PSSpecifier preferenceSpecifierNamed:@"时间进度条"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gTime setProperty:@"调整进度条的长度、粗细和颜色。宽度=横向长度，高度=粗细；颜色即时生效。" forKey:@"footerText"];
+        [gTime setProperty:@"调整进度条的显示、长度、粗细和颜色。宽度=横向长度，高度=粗细；颜色即时生效。" forKey:@"footerText"];
         [specs addObject:gTime];
+        // v0.1.75: "进度时间"开关从"控件显示"挪到这里（tag 保持 2）
+        PSSpecifier *tsw = [PSSpecifier preferenceSpecifierNamed:@"进度时间"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [tsw setProperty:@"NPShowTime" forKey:@"npKey"];
+        [tsw setProperty:@2 forKey:@"npTag"];
+        [tsw setProperty:@YES forKey:@"npDefault"];
+        [tsw setProperty:[CCVSwitchRowCell class] forKey:@"cellClass"];
+        tsw.buttonAction = nil;
+        [specs addObject:tsw];
         PSSpecifier *tw = [PSSpecifier preferenceSpecifierNamed:@"进度条长度"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
         [tw setProperty:@"NPTimeWidth" forKey:@"npKey"];
@@ -797,46 +811,87 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     CCVPostDarwin(CCVDarwinSettingsChanged);
 }
 
-// v0.1.74: 时间条颜色选项
-static NSArray<NSString *> *CVTimeColorHexes(void) {
-    return @[@"#FFFFFF", @"#FF3B30", @"#FF9500", @"#FFCC00", @"#34C759",
-             @"#00C7BE", @"#007AFF", @"#5856D6", @"#AF52DE", @"#FF2D55",
-             @"#8E8E93", @"#000000"];
-}
+// v0.1.75: 颜色名（支持 #RRGGBB / #RRGGBBAA，8 位带透明度）
 static NSString *CVTimeColorName(NSString *hex) {
+    if (![hex isKindOfClass:[NSString class]] || hex.length < 7) return @"系统默认";
     NSDictionary *m = @{@"#FFFFFF":@"白色", @"#FF3B30":@"红色", @"#FF9500":@"橙色", @"#FFCC00":@"黄色",
                         @"#34C759":@"绿色", @"#00C7BE":@"青色", @"#007AFF":@"蓝色", @"#5856D6":@"紫色",
                         @"#AF52DE":@"粉紫", @"#FF2D55":@"玫红", @"#8E8E93":@"灰色", @"#000000":@"黑色"};
-    return m[hex] ?: @"系统默认";
+    NSString *base = [[hex substringToIndex:7] uppercaseString];
+    NSString *n = m[base];
+    if (hex.length >= 9) {
+        unsigned int a = 0;
+        [[NSScanner scannerWithString:[hex substringFromIndex:7]] scanHexInt:&a];
+        if (a < 255) return [NSString stringWithFormat:@"%@ · %d%%", n ?: @"自定义", (int)(a * 100 / 255)];
+    }
+    return n ?: [NSString stringWithFormat:@"自定义 %@", base];
+}
+static NSString *CVHexFromColor(UIColor *color) {
+    if (!color) return nil;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![color getWhite:&w alpha:&a]) return nil;
+        r = g = b = w;
+    }
+    return [NSString stringWithFormat:@"#%02X%02X%02X%02X",
+            (unsigned)(r * 255 + 0.5), (unsigned)(g * 255 + 0.5),
+            (unsigned)(b * 255 + 0.5), (unsigned)(a * 255 + 0.5)];
+}
+static UIColor *CVColorFromHex(NSString *hex) {
+    if (![hex isKindOfClass:[NSString class]] || hex.length < 7) return nil;
+    unsigned int rgb = 0;
+    if (![[NSScanner scannerWithString:[hex substringWithRange:NSMakeRange(1, 6)]] scanHexInt:&rgb]) return nil;
+    CGFloat a = 1.0;
+    if (hex.length >= 9) {
+        unsigned int av = 0;
+        if ([[NSScanner scannerWithString:[hex substringFromIndex:7]] scanHexInt:&av]) a = av / 255.0;
+    }
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                           green:((rgb >> 8) & 0xFF) / 255.0
+                            blue:(rgb & 0xFF) / 255.0 alpha:a];
 }
 - (NSString *)timeColorNameForKey:(NSString *)key {
     NSString *hex = [CCVPrefs() objectForKey:key];
     return [NSString stringWithFormat:@"%@：%@", [key isEqualToString:@"NPTimePlayColor"] ? @"已播放颜色" : @"未播放轨道颜色",
             [hex isKindOfClass:[NSString class]] ? CVTimeColorName(hex) : @"系统默认"];
 }
+
+// v0.1.75: 系统原生颜色选择器（网格/光谱/滑块 + 不透明度 + 预设色）。
+// 运行时调用 UIColorPickerViewController，兼容老 SDK；delegate 用关联对象记住正在编辑的键。
 - (void)pickTimeColor:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"npKey"];
     if (!key.length) return;
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:CVTimeColorName([CCVPrefs() objectForKey:key])
-                                                               message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSString *hex in CVTimeColorHexes()) {
-        [ac addAction:[UIAlertAction actionWithTitle:CVTimeColorName(hex) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [CCVPrefs() setObject:hex forKey:key];
-            [CCVPrefs() synchronize];
-            CCVPostDarwin(CCVDarwinSettingsChanged);
-            [self reloadSpecifiers];
-        }]];
+    Class cls = NSClassFromString(@"UIColorPickerViewController");
+    if (!cls) {
+        CCVLog(@"np-settings: UIColorPickerViewController 不可用，忽略");
+        return;
     }
-    [ac addAction:[UIAlertAction actionWithTitle:@"恢复系统默认" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [CCVPrefs() removeObjectForKey:key];
-        [CCVPrefs() synchronize];
-        CCVPostDarwin(CCVDarwinSettingsChanged);
-        [self reloadSpecifiers];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView = self.view;
-    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
-    [self presentViewController:ac animated:YES completion:nil];
+    UIViewController *picker = [[cls alloc] init];
+    picker.title = [key isEqualToString:@"NPTimePlayColor"] ? @"已播放颜色" : @"未播放轨道颜色";
+    UIColor *cur = CVColorFromHex([CCVPrefs() objectForKey:key]);
+    if (cur) [picker setValue:cur forKey:@"selectedColor"];
+    [picker setValue:@YES forKey:@"supportsAlpha"];
+    [picker setValue:self forKey:@"delegate"];
+    objc_setAssociatedObject(picker, &kCCVColorPickerKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [self presentViewController:(UIViewController *)picker animated:YES completion:nil];
+}
+
+// UIColorPickerViewControllerDelegate（运行时回调，老 SDK 无协议声明）
+- (void)colorPickerViewControllerDidSelectColor:(id)controller {
+    NSString *key = objc_getAssociatedObject(controller, &kCCVColorPickerKey);
+    if (!key.length) return;
+    UIColor *c = [controller valueForKey:@"selectedColor"];
+    NSString *hex = CVHexFromColor(c);
+    if (!hex) return;
+    [CCVPrefs() setObject:hex forKey:key];
+    [CCVPrefs() synchronize];
+    CCVLog(@"np-settings: %@ -> %@", key, hex);
+    CCVPostDarwin(CCVDarwinSettingsChanged);
+}
+- (void)colorPickerViewControllerDidFinish:(id)controller {
+    _specifiers = nil;
+    [self reloadSpecifiers];
 }
 
 // 控件布局统一页入口

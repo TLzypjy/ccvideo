@@ -634,16 +634,19 @@ static void npUpdateLyricsText(void) {
     } @catch (NSException *e) {}
 }
 
-// v0.1.74: hex 颜色串 "#RRGGBB" → UIColor
+// v0.1.75: hex 颜色串 "#RRGGBB" / "#RRGGBBAA" → UIColor（支持透明度）
 static UIColor *npColorFromHex(NSString *hex) {
     if (!hex || hex.length < 7 || [hex characterAtIndex:0] != '#') return nil;
     unsigned int rgb = 0;
-    if ([[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&rgb]) {
-        return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
-                               green:((rgb >> 8) & 0xFF) / 255.0
-                                blue:(rgb & 0xFF) / 255.0 alpha:1.0];
+    if (![[NSScanner scannerWithString:[hex substringWithRange:NSMakeRange(1, 6)]] scanHexInt:&rgb]) return nil;
+    CGFloat a = 1.0;
+    if (hex.length >= 9) {
+        unsigned int av = 0;
+        if ([[NSScanner scannerWithString:[hex substringFromIndex:7]] scanHexInt:&av]) a = av / 255.0;
     }
-    return nil;
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                           green:((rgb >> 8) & 0xFF) / 255.0
+                            blue:(rgb & 0xFF) / 255.0 alpha:a];
 }
 
 // v0.1.74: 时间进度条样式——改 MRUSlider 的 frame 宽高 + 内部轨道/填充颜色。
