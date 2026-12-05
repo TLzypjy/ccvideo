@@ -573,6 +573,29 @@ static BOOL npWantVisible(void) {
     return gNPToggleShow;                   // 没歌：点击临时显示（3 秒后自动收起）
 }
 
+// v0.1.67: 位置偏移改走 center。原来把平移塞进 transform 的 translation，
+// 但 MRU 控件的系统布局/动画会重设 frame&transform，平移被吃掉（缩放却保留），
+// 表现就是"大小能调、位置没反应"。center 由我们主动写并在轮询里持续维持。
+static const char kNPLastOffsetKey;
+static const char kNPAppliedCenterKey;
+static void npApplyOffsetToView(UIView *v, int idx) {
+    CGFloat dx = (CGFloat)cfgX[idx], dy = (CGFloat)cfgY[idx];
+    NSValue *lastV = objc_getAssociatedObject(v, &kNPLastOffsetKey);
+    NSValue *appliedV = objc_getAssociatedObject(v, &kNPAppliedCenterKey);
+    CGPoint last = lastV ? [lastV CGPointValue] : CGPointZero;
+    CGPoint c = v.center;
+    CGPoint base;
+    if (appliedV && CGPointEqualToPoint(c, [appliedV CGPointValue])) {
+        base = CGPointMake(c.x - last.x, c.y - last.y); // 我们上次设的值还在：反推原始中心
+    } else {
+        base = c; // 系统重设过：当前即新的原始中心
+    }
+    CGPoint target = CGPointMake(base.x + dx, base.y + dy);
+    if (!CGPointEqualToPoint(c, target)) v.center = target;
+    objc_setAssociatedObject(v, &kNPLastOffsetKey, [NSValue valueWithCGPoint:CGPointMake(dx, dy)], OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(v, &kNPAppliedCenterKey, [NSValue valueWithCGPoint:target], OBJC_ASSOCIATION_RETAIN);
+}
+
 static void npApplyControlToView(UIView *cv, int idx) {
     @try {
         BOOL want = cfgShow[idx] && npWantVisible();
@@ -580,9 +603,10 @@ static void npApplyControlToView(UIView *cv, int idx) {
         double s = cfgScale[idx];
         if (s < 0.3) s = 0.3;
         if (s > 3.0) s = 3.0;
-        CGAffineTransform t = CGAffineTransformMakeTranslation((CGFloat)cfgX[idx], (CGFloat)cfgY[idx]);
-        t = CGAffineTransformScale(t, (CGFloat)s, (CGFloat)s);
+        // 缩放只用 scale（保留原行为）；平移交给 center
+        CGAffineTransform t = CGAffineTransformMakeScale((CGFloat)s, (CGFloat)s);
         if (!CGAffineTransformEqualToTransform(cv.transform, t)) cv.transform = t;
+        npApplyOffsetToView(cv, idx);
     } @catch (NSException *e) {}
 }
 
@@ -603,6 +627,7 @@ static void npScanRouteButtons(UIView *v, int depth) {
                           ([c containsString:@"MRUTransportButton"] && CGRectGetMinX(sub.frame) > 90);
         if (isRouteBtn) {
             sub.hidden = !npWantVisible() || !cfgShow[5];
+            npApplyOffsetToView(sub, 5); // v0.1.67: 输出设备按钮也支持位置偏移
             if (!objc_getAssociatedObject(sub, &kNPRouteLoggedKey)) {
                 objc_setAssociatedObject(sub, &kNPRouteLoggedKey, @YES, OBJC_ASSOCIATION_RETAIN);
                 CCVLog(@"np-bg: 路由按钮 %@ frame=%@ hidden=%d alpha=%.2f 父=%@",
