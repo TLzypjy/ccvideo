@@ -226,9 +226,10 @@
 
 @end
 
-// ---------- 控件布局编辑页（每个控件的 大小/X/Y 滑杆） ----------
+// ---------- 控件布局统一页（v0.1.63：所有控件的大小/X/Y 在一个页面调，不用来回换页） ----------
+// tag 编码：组索引*3 + 滑杆索引（0=Scale 1=X 2=Y），npSliderChanged 反查
+static NSString * const npLayoutCtrlKeys[6] = {@"Header", @"Transport", @"Time", @"Volume", @"Artwork", @"Route"};
 @interface CCVCtrlLayoutListController : PSListController
-@property (nonatomic, copy) NSString *ctrlKey; // Header/Transport/Time/Volume/Artwork
 @end
 
 @implementation CCVCtrlLayoutListController
@@ -236,28 +237,34 @@
 - (NSMutableArray *)specifiers {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
-        PSSpecifier *g = [PSSpecifier preferenceSpecifierNamed:@""
+        PSSpecifier *g0 = [PSSpecifier preferenceSpecifierNamed:@""
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [g setProperty:@"大小为缩放倍数，位置为相对默认位置的偏移像素（上/左为负，下/右为正）。修改即时生效。" forKey:@"footerText"];
-        [specs addObject:g];
+        [g0 setProperty:@"所有控件的大小与位置在这一页统一调整。大小为缩放倍数，位置为相对默认位置的偏移像素（上/左为负，下/右为正）。修改即时生效。" forKey:@"footerText"];
+        [specs addObject:g0];
 
-        NSArray<NSString *> *names = @[@"大小", @"横向位置 X", @"纵向位置 Y"];
+        NSArray<NSString *> *ctrlNames = @[@"歌名标题", @"播放/切歌按钮", @"进度时间", @"音量条", @"专辑封面", @"输出设备按钮"];
+        NSArray<NSString *> *rowNames = @[@"大小", @"横向位置 X", @"纵向位置 Y"];
         NSArray<NSString *> *suffixes = @[@"Scale", @"X", @"Y"];
         NSArray<NSString *> *fmts = @[@"%.2f", @"%.0f", @"%.0f"];
         NSArray *mins = @[@0.5, @(-100), @(-100)];
         NSArray *maxs = @[@2.0, @100, @100];
         NSArray *defs = @[@1.0, @0, @0];
-        for (NSUInteger i = 0; i < 3; i++) {
-            PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
-                    target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
-            [row setProperty:[NSString stringWithFormat:@"NPLayout_%@_%@", self.ctrlKey, suffixes[i]] forKey:@"npKey"];
-            [row setProperty:mins[i] forKey:@"npMin"];
-            [row setProperty:maxs[i] forKey:@"npMax"];
-            [row setProperty:defs[i] forKey:@"npDefault"];
-            [row setProperty:fmts[i] forKey:@"npFmt"];
-            [row setProperty:@(i) forKey:@"npTag"];
-            [row setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
-            [specs addObject:row];
+        for (NSUInteger g = 0; g < ctrlNames.count; g++) {
+            PSSpecifier *gh = [PSSpecifier preferenceSpecifierNamed:ctrlNames[g]
+                    target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
+            [specs addObject:gh];
+            for (NSUInteger j = 0; j < 3; j++) {
+                PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:rowNames[j]
+                        target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+                [row setProperty:[NSString stringWithFormat:@"NPLayout_%@_%@", npLayoutCtrlKeys[g], suffixes[j]] forKey:@"npKey"];
+                [row setProperty:mins[j] forKey:@"npMin"];
+                [row setProperty:maxs[j] forKey:@"npMax"];
+                [row setProperty:defs[j] forKey:@"npDefault"];
+                [row setProperty:fmts[j] forKey:@"npFmt"];
+                [row setProperty:@(g * 3 + j) forKey:@"npTag"];
+                [row setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+                [specs addObject:row];
+            }
         }
         _specifiers = specs;
     }
@@ -265,9 +272,10 @@
 }
 
 - (void)npSliderChanged:(UISlider *)sl {
-    NSString *suffix = sl.tag == 0 ? @"Scale" : (sl.tag == 1 ? @"X" : @"Y");
-    if (!self.ctrlKey.length) self.ctrlKey = @"Header";
-    NSString *key = [NSString stringWithFormat:@"NPLayout_%@_%@", self.ctrlKey, suffix];
+    NSInteger ctrl = sl.tag / 3, field = sl.tag % 3;
+    if (ctrl < 0 || ctrl >= 6) return;
+    NSString *suffix = field == 0 ? @"Scale" : (field == 1 ? @"X" : @"Y");
+    NSString *key = [NSString stringWithFormat:@"NPLayout_%@_%@", npLayoutCtrlKeys[ctrl], suffix];
     [CCVPrefs() setDouble:sl.value forKey:key];
     [CCVPrefs() synchronize];
     CCVPostDarwin(CCVDarwinSettingsChanged);
@@ -412,22 +420,17 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
             [specs addObject:row];
         }
 
-        // 控件布局（大小/位置）
+        // 控件布局（v0.1.63：统一子页，一个页面调所有控件的大小/位置）
         PSSpecifier *gLayout = [PSSpecifier preferenceSpecifierNamed:@"控件布局"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gLayout setProperty:@"逐个调整控件的大小和位置，点击控件名进入编辑页。" forKey:@"footerText"];
+        [gLayout setProperty:@"在一个页面统一调整所有控件的大小和位置，点击进入。" forKey:@"footerText"];
         [specs addObject:gLayout];
-        NSArray<NSString *> *layoutKeys = @[@"Header", @"Transport", @"Time", @"Volume", @"Artwork", @"Route"];
-        for (NSUInteger i = 0; i < names.count; i++) {
-            PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:names[i]
-                    target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
-            [row setProperty:@YES forKey:@"isLayoutCtrl"];
-            [row setProperty:layoutKeys[i] forKey:@"ctrlKey"];
-            [row setProperty:names[i] forKey:@"ctrlName"];
-            [row setProperty:[CCVRowCell class] forKey:@"cellClass"];
-            row.buttonAction = @selector(openLayoutEditor:);
-            [specs addObject:row];
-        }
+        PSSpecifier *layoutRow = [PSSpecifier preferenceSpecifierNamed:@"调整控件大小与位置"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [layoutRow setProperty:@YES forKey:@"isLayoutCtrl"];
+        [layoutRow setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        layoutRow.buttonAction = @selector(openLayoutEditor:);
+        [specs addObject:layoutRow];
 
         // 显隐行为
         PSSpecifier *gBeh = [PSSpecifier preferenceSpecifierNamed:@"显隐行为"
@@ -514,7 +517,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     CCVPostDarwin(CCVDarwinSettingsChanged);
 }
 
-// 控件布局编辑入口
+// 控件布局统一页入口
 - (void)openLayoutEditor:(PSSpecifier *)spec {
     static NSTimeInterval last = 0;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
@@ -522,10 +525,9 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     last = now;
     if ([self.navigationController.topViewController isKindOfClass:[CCVCtrlLayoutListController class]]) return;
     CCVCtrlLayoutListController *vc = [[CCVCtrlLayoutListController alloc] init];
-    vc.ctrlKey = [spec propertyForKey:@"ctrlKey"] ?: @"Header";
-    vc.title = [spec propertyForKey:@"ctrlName"] ?: @"控件布局";
+    vc.title = @"控件布局";
     [self.navigationController pushViewController:vc animated:YES];
-    CCVLog(@"np-settings: 进入控件布局编辑 %@", vc.ctrlKey);
+    CCVLog(@"np-settings: 进入控件布局统一页");
 }
 
 // 歌词文件导入（文档选择器，复制到 Lyrics 目录）
