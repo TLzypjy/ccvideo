@@ -9,6 +9,74 @@
 static NSString *CVTimeColorName(NSString *hex);
 // v0.1.75: 系统颜色选择器（运行时调用，兼容老 SDK）
 static const char kCCVColorPickerKey;
+// v0.1.76: 颜色行 cell 用的 hex→UIColor（定义在后面，前置声明）
+static UIColor *CVColorFromHex(NSString *hex);
+
+// ---------- 颜色行 cell：左侧文字 + 右侧灰边圆形色块（v0.1.76）----------
+@interface CCVColorRowCell : PSTableCell
+@property (nonatomic, strong) UILabel *rowTitle;
+@property (nonatomic, strong) UIView *swatch;
+@property (nonatomic, strong) PSSpecifier *ccvSpec;
+- (void)applyColorSpecifier:(PSSpecifier *)spec;
+@end
+
+@implementation CCVColorRowCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier specifier:(PSSpecifier *)specifier {
+    if (self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier]) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.textLabel.text = @"";
+        self.textLabel.hidden = YES;
+        if (self.detailTextLabel) self.detailTextLabel.hidden = YES;
+
+        _rowTitle = [[UILabel alloc] init];
+        _rowTitle.font = [UIFont systemFontOfSize:12];
+        [self.contentView addSubview:_rowTitle];
+
+        // 右侧圆形色块：灰色圆环 + 内部填充当前选中的颜色（未设置=白色）
+        _swatch = [[UIView alloc] init];
+        _swatch.layer.cornerRadius = 13;
+        _swatch.layer.borderWidth = 3;
+        _swatch.layer.borderColor = [UIColor colorWithWhite:0.55 alpha:1.0].CGColor;
+        _swatch.backgroundColor = [UIColor whiteColor];
+        _swatch.userInteractionEnabled = NO;
+        [self.contentView addSubview:_swatch];
+
+        [self applyColorSpecifier:specifier];
+    }
+    return self;
+}
+
+- (void)applyColorSpecifier:(PSSpecifier *)spec {
+    self.ccvSpec = spec;
+    self.rowTitle.text = spec.name;
+    self.rowTitle.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        return t.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? [UIColor whiteColor] : [UIColor colorWithWhite:0.1 alpha:1.0];
+    }];
+    NSString *key = [spec propertyForKey:@"npKey"];
+    NSString *hex = [CCVPrefs() objectForKey:key];
+    UIColor *c = [hex isKindOfClass:[NSString class]] ? CVColorFromHex(hex) : nil;
+    self.swatch.backgroundColor = c ?: [UIColor whiteColor];
+}
+
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
+    [super refreshCellContentsWithSpecifier:specifier];
+    [self applyColorSpecifier:specifier];
+    self.textLabel.text = @"";
+    self.textLabel.hidden = YES;
+    if (self.detailTextLabel) self.detailTextLabel.hidden = YES;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat h = self.contentView.bounds.size.height;
+    _rowTitle.frame = CGRectMake(20, (h - 16) / 2, w - 90, 16);
+    _swatch.frame = CGRectMake(w - 48, (h - 26) / 2, 26, 26);
+}
+
+@end
 
 // iOS16 SDK 删除了 initWithUTIs:inMode: 的声明，运行时实现仍在——
 // 手动声明让编译通过（ObjC 走 objc_msgSend 运行时解析），mode 0 = Import
@@ -593,6 +661,9 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         ((CCVRowCell *)cell).ccvSpec = spec;
         [((CCVRowCell *)cell) applySpecifierStyle];
     }
+    if (spec && [spec propertyForKey:@"cellClass"] == [CCVColorRowCell class] && [cell isKindOfClass:[CCVColorRowCell class]]) {
+        [((CCVColorRowCell *)cell) applyColorSpecifier:spec]; // 选色后色块刷新
+    }
     if (spec && [spec propertyForKey:@"cellClass"] == [CCVSwitchRowCell class] && [cell isKindOfClass:[CCVSwitchRowCell class]]) {
         [((CCVSwitchRowCell *)cell) applySwitchSpecifier:spec]; // 复用时 tag/state 刷新
     }
@@ -758,20 +829,21 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         [th setProperty:@"%.0f" forKey:@"npFmt"];
         [th setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
         [specs addObject:th];
-        PSSpecifier *pc = [PSSpecifier preferenceSpecifierNamed:[self timeColorNameForKey:@"NPTimePlayColor"]
-                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
-        [pc setProperty:@YES forKey:@"isTimeColor"];
-        [pc setProperty:@"NPTimePlayColor" forKey:@"npKey"];
-        [pc setProperty:[CCVRowCell class] forKey:@"cellClass"];
-        pc.buttonAction = @selector(pickTimeColor:);
-        [specs addObject:pc];
-        PSSpecifier *rc = [PSSpecifier preferenceSpecifierNamed:[self timeColorNameForKey:@"NPTimeRestColor"]
+        // v0.1.76: 左侧固定文字 + 右侧圆形色块（顺序：背景色在前、填充色在后）
+        PSSpecifier *rc = [PSSpecifier preferenceSpecifierNamed:@"进度条背景色"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
         [rc setProperty:@YES forKey:@"isTimeColor"];
         [rc setProperty:@"NPTimeRestColor" forKey:@"npKey"];
-        [rc setProperty:[CCVRowCell class] forKey:@"cellClass"];
+        [rc setProperty:[CCVColorRowCell class] forKey:@"cellClass"];
         rc.buttonAction = @selector(pickTimeColor:);
         [specs addObject:rc];
+        PSSpecifier *pc = [PSSpecifier preferenceSpecifierNamed:@"进度条填充色"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [pc setProperty:@YES forKey:@"isTimeColor"];
+        [pc setProperty:@"NPTimePlayColor" forKey:@"npKey"];
+        [pc setProperty:[CCVColorRowCell class] forKey:@"cellClass"];
+        pc.buttonAction = @selector(pickTimeColor:);
+        [specs addObject:pc];
 
         _specifiers = specs;
     }
@@ -868,7 +940,7 @@ static UIColor *CVColorFromHex(NSString *hex) {
         return;
     }
     UIViewController *picker = [[cls alloc] init];
-    picker.title = [key isEqualToString:@"NPTimePlayColor"] ? @"已播放颜色" : @"未播放轨道颜色";
+    picker.title = [key isEqualToString:@"NPTimePlayColor"] ? @"进度条填充色" : @"进度条背景色";
     UIColor *cur = CVColorFromHex([CCVPrefs() objectForKey:key]);
     if (cur) [picker setValue:cur forKey:@"selectedColor"];
     [picker setValue:@YES forKey:@"supportsAlpha"];
