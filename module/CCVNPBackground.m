@@ -27,6 +27,10 @@ static NSArray<NSString *> *gNPPlayNames = nil;
 static BOOL gNPWantsPlaying = NO;  // 任一实例挂窗=YES，全部离窗=NO
 static id gNPItemEndObserver = nil;
 static id gNPFailObserver = nil;
+static id gNPInterruptionObserver = nil;
+static int gNPStallTicks = 0;              // 连续检测到的停滞秒数
+static NSTimeInterval gNPLastRecoverAt = 0; // 上次自动恢复时刻（冷却）
+static NSTimeInterval gNPLastAdvanceAt = 0; // 上次接播时刻（防重复）
 static const char kNPLayerAddedKey;
 static const char kNPLayerObjKey;
 static const char kNPTapKey;
@@ -236,7 +240,13 @@ static void npHandleItemEnd(NSNotification *n) {
         for (NSString *nm in names) {
             if ([[NSURL fileURLWithPath:CCVVideoPathForName(nm)] isEqual:url]) { curName = nm; break; }
         }
-        if (!curName || gNPPlayer.currentItem != ended) return; // 别的/已被替换的 item
+        if (!curName) return;
+        // v0.1.57: 不再要求 currentItem == ended——AVQueuePlayer 播完发通知时
+        // currentItem 可能已被清空/替换，旧判断会直接 return 导致永久卡住。
+        // 只要结束的 item 属于我们的播放列表就接播（防抖防重复通知）。
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - gNPLastAdvanceAt < 0.4) return; // 同一条素材重复通知防抖
+        gNPLastAdvanceAt = now;
         NSUInteger idx = [names indexOfObject:curName];
         if (idx == NSNotFound) return;
         NSUInteger next = idx + 1;
@@ -294,6 +304,20 @@ static void npEnsurePlayer(void) {
             npHandleItemEnd(note);
         }
     }];
+    // v0.1.57: 音乐 app 等切换音频会话会打断播放器，中断结束后自动恢复
+    gNPInterruptionObserver = [nc addObserverForName:AVAudioSessionInterruptionNotification
+                                              object:[AVAudioSession sharedInstance]
+                                               queue:[NSOperationQueue mainQueue]
+                                          usingBlock:^(NSNotification *note) {
+        NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (type && type.integerValue == AVAudioSessionInterruptionTypeEnded) {
+            CCVLog(@"np-bg: 音频中断结束，恢复播放");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (gNPWantsPlaying && gNPPlayer.rate < 0.1) [gNPPlayer play];
+            });
+        }
+    }];
 }
 
 // ==================== v0.1.56 控件显隐/布局/歌词引擎 ====================
@@ -337,6 +361,49 @@ static void npLoadMediaRemote(void) {
     });
 }
 
+// 看门狗：v0.1.57——任何原因导致视频背景停在 0 速率（接播早退/音频中断/
+// 系统暂停等），连续 2 秒都检测到就自动恢复：片尾→接下一条，无 item/失败→
+// 重建队列，其他→直接 play。只在 CC 展开（gNPWantsPlaying）时工作。
+static void npWatchdog(void) {
+    @try {
+        if (!gNPWantsPlaying || !gNPPlayer) { gNPStallTicks = 0; return; }
+        float rate = gNPPlayer.rate;
+        if (rate > 0.1) { gNPStallTicks = 0; return; } // 正常播放中
+        gNPStallTicks++;
+        if (gNPStallTicks < 2) return;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - gNPLastRecoverAt < 2.0) return; // 冷却，避免反复重建
+        gNPLastRecoverAt = now;
+        gNPStallTicks = 0;
+
+        AVPlayerItem *cur = gNPPlayer.currentItem;
+        NSArray<NSString *> *names = npCurrentVideoNames();
+        if (!cur || cur.status == AVPlayerItemStatusFailed || names.count == 0) {
+            CCVLog(@"np-bg: 看门狗→重建队列(无item/失败/无素材 items=%lu names=%lu)",
+                   (unsigned long)gNPPlayer.items.count, (unsigned long)names.count);
+            npRebuildQueue(YES);
+            return;
+        }
+        if (npItemAtEnd(cur)) {
+            CCVLog(@"np-bg: 看门狗→片尾接播");
+            // 固定/单素材模式 looper 失效卡片尾时重建；多素材走接播
+            if (CCVPlayModeForModule(NP_MODULE_INDEX) == 0 || names.count < 2) {
+                npRebuildQueue(YES);
+            } else {
+                npHandleItemEnd([NSNotification notificationWithName:AVPlayerItemDidPlayToEndTimeNotification
+                                                              object:cur]);
+                if (gNPPlayer.rate < 0.1) [gNPPlayer play];
+            }
+            return;
+        }
+        CCVLog(@"np-bg: 看门狗→强制play (status=%ld t=%.1fs duration=%.1fs)",
+               (long)cur.status, CMTimeGetSeconds(cur.currentTime), CMTimeGetSeconds(cur.duration));
+        [gNPPlayer play];
+    } @catch (NSException *e) {
+        CCVLog(@"np-bg: 看门狗异常 %@", e);
+    }
+}
+
 // 单次轮询：播放状态 + 正在播信息（标题/歌手/进度/速率）
 static void npPollOnce(void);
 static void npUpdateLyricsText(void);
@@ -376,6 +443,7 @@ static void npPollOnce(void) {
             });
         }
         npRefreshCfg(); // 每秒同步一次偏好（设置变更 Darwin 通知丢了也能自愈）
+        npWatchdog();   // v0.1.57: 播放停滞自动恢复
     } @catch (NSException *e) {}
 }
 
