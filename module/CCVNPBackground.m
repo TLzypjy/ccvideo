@@ -649,21 +649,28 @@ static UIColor *npColorFromHex(NSString *hex) {
                             blue:(rgb & 0xFF) / 255.0 alpha:a];
 }
 
-// v0.1.74: 时间进度条样式——改 MRUSlider 的 frame 宽高 + 内部轨道/填充颜色。
+// v0.1.77: MRUSlider 原始尺寸缓存——系统布局会反复重设 frame，必须记下原始值做基准，
+// 否则基于被改过的 frame 再缩放会越滚越大 / 直接被覆盖（用户报"长度粗细调了不生效"）。
+static const char kNPTimeOrigSizeKey;
+
+// v0.1.74: 时间进度条样式——缩放 MRUSlider + 内部轨道/填充颜色。
+// v0.1.77: 改用 transform 缩放（frame 会被 TimeControlsView 的系统布局覆盖，transform 不会）。
 // MRUSlider 结构（探测实测）：3 个 UIView 子层（轨底/填充/滑块），宽度随进度变化。
 static void npApplyTimeStyle(UIView *timeView) {
     @try {
         for (UIView *sub in [timeView subviews]) {
             if (![NSStringFromClass([sub class]) containsString:@"MRUSlider"]) continue;
-            // 宽度/高度（保持左上角原点，只改尺寸）
-            CGRect f = sub.frame;
-            CGFloat w = cfgTimeW > 0 ? (CGFloat)cfgTimeW : f.size.width;
-            CGFloat h = cfgTimeH > 0 ? (CGFloat)cfgTimeH : f.size.height;
-            CGSize want = CGSizeMake(w, h);
-            if (!CGSizeEqualToSize(f.size, want)) {
-                f.size = want;
-                sub.frame = f;
-            }
+            // 原始尺寸（第一次记录，之后始终以它为基准）
+            NSValue *ov = objc_getAssociatedObject(sub, &kNPTimeOrigSizeKey);
+            CGSize orig = ov ? [ov CGSizeValue] : sub.bounds.size;
+            if (!ov) objc_setAssociatedObject(sub, &kNPTimeOrigSizeKey,
+                                              [NSValue valueWithCGSize:orig], OBJC_ASSOCIATION_RETAIN);
+            CGFloat w = cfgTimeW > 0 ? cfgTimeW : orig.width;
+            CGFloat h = cfgTimeH > 0 ? cfgTimeH : orig.height;
+            CGFloat sx = orig.width > 0 ? w / orig.width : 1.0;
+            CGFloat sy = orig.height > 0 ? h / orig.height : 1.0;
+            CGAffineTransform want = CGAffineTransformMakeScale((CGFloat)sx, (CGFloat)sy);
+            if (!CGAffineTransformEqualToTransform(sub.transform, want)) sub.transform = want;
             // 颜色：遍历 MRUSlider 子层——区分轨底/填充。
             // 用宽度区分：填充层宽度随播放进度变（0~w），轨底通常是满宽。
             UIColor *play = npColorFromHex(cfgTimePlayColor);
@@ -994,13 +1001,28 @@ void CCVNPSettingsChanged(void) {
 // 改为保存原 imp + method_setImplementation 只改本类；类无自有实现时 addMethod 覆盖。
 static IMP gNPOrigLayout = NULL;
 static IMP gNPOrigStripLayout = NULL;
+static IMP gNPOrigTimeLayout = NULL;
 
 // 网格实例：同步视频层 frame + 应用控件显隐/布局
 static void np_layoutSubviewsIMP(id self, SEL _cmd) {
     if (gNPOrigLayout) ((void (*)(id, SEL))gNPOrigLayout)(self, _cmd);
     @try {
         CCVNPLayoutForView(self);
+        // v0.1.77: didMoveToWindow 的 attach 在部分场景不触发（日志实证无"已铺视频层"），
+        // 导致歌词 label 不创建、轮询不更新。layout 一定触发，这里兜底纳入轮询+建歌词标签。
+        [gNPViews addObject:self];
+        npEnsureLyricLabel((UIView *)self);
         npApplyControls(self);
+    } @catch (NSException *e) {}
+}
+
+// v0.1.77: 时间控件自己的 layoutSubviews——系统在这里会重设 MRUSlider 的 frame，
+// 必须在它之后立即重新应用长度/粗细/颜色（父视图 hook 早于它，改完会被覆盖）。
+static void np_timeLayoutIMP(id self, SEL _cmd) {
+    if (gNPOrigTimeLayout) ((void (*)(id, SEL))gNPOrigTimeLayout)(self, _cmd);
+    @try {
+        npRefreshCfg();
+        npApplyTimeStyle((UIView *)self);
     } @catch (NSException *e) {}
 }
 
@@ -1040,4 +1062,9 @@ void CCVNPInstallLayoutHook(Class npClass) {
 // 紧凑条（展开横条内容视图）：歌名/封面控件的显隐也生效（v0.1.56）
 void CCVNPInstallStripHook(Class stripClass) {
     npInstallLayoutImpl(stripClass, (IMP)np_stripLayoutIMP, &gNPOrigStripLayout, "strip");
+}
+
+// v0.1.77: 时间控件 layout hook（长度/粗细/颜色在系统布局后重新应用）
+void CCVNPInstallTimeHook(Class timeClass) {
+    npInstallLayoutImpl(timeClass, (IMP)np_timeLayoutIMP, &gNPOrigTimeLayout, "time");
 }

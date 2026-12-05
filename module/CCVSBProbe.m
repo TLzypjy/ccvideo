@@ -14,6 +14,7 @@ void CCVNPViewDetached(UIView *npView);
 void CCVNPSettingsChanged(void);
 void CCVNPInstallLayoutHook(Class npClass);
 void CCVNPInstallStripHook(Class stripClass); // v0.1.56 紧凑条控件显隐
+void CCVNPInstallTimeHook(Class timeClass);   // v0.1.77 时间条样式
 
 static void CCVNPDarwinCallback(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -293,6 +294,13 @@ __attribute__((constructor)) static void CCVBundleProbeInit(void) {
         CCVNPInstallStripHook(stripCls);
     } else {
         CCVProbeAppendLog(@"[bundle] 未找到 MRUNowPlayingCellContentView（紧凑条 hook 跳过）\n");
+    }
+    // v0.1.77: 时间控件——系统布局会重设进度条 frame，装 hook 在其后重新应用长度/粗细/颜色
+    Class timeCls = NSClassFromString(@"MRUNowPlayingTimeControlsView");
+    if (timeCls) {
+        CCVNPInstallTimeHook(timeCls);
+    } else {
+        CCVProbeAppendLog(@"[bundle] 未找到 MRUNowPlayingTimeControlsView（时间条 hook 跳过）\n");
     }
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     NULL,
