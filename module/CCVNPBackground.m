@@ -540,26 +540,59 @@ static double npCurrentElapsed(void) {
     return gNPElapsed;
 }
 
-static NSString *npLyricLineAt(NSArray *lines, double t) {
-    NSString *text = @"";
-    for (NSArray *ln in lines) {
-        if ([ln[0] doubleValue] <= t + 0.2) text = ln[1];
+// v0.1.73: 返回当前时间对应的歌词行索引（-1=无），供三行滚动显示用
+static NSInteger npLyricIndexAt(NSArray *lines, double t) {
+    NSInteger idx = -1;
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        if ([lines[i][0] doubleValue] <= t + 0.2) idx = (NSInteger)i;
         else break;
     }
-    return text;
+    return idx;
 }
 
-// 更新各实例歌词标签文本（轮询/设置变更时调用）
+// 更新各实例歌词标签（v0.1.73：三行——上一行/当前行/下一行，当前行高亮，向上滚动）
 static void npUpdateLyricsText(void) {
     @try {
-        NSString *text = @"";
+        NSAttributedString *attr = nil;
         if (cfgLyricOn && gNPPlaying && gNPTitle.length) {
             NSArray *lines = npParseLyrics(npFindLyricsPath());
-            if (lines.count) text = npLyricLineAt(lines, npCurrentElapsed());
+            NSInteger idx = lines.count ? npLyricIndexAt(lines, npCurrentElapsed()) : -1;
+            if (idx >= 0) {
+                CGFloat fs = (CGFloat)cfgLyricSize;
+                UIFont *normalFont = [UIFont systemFontOfSize:fs];
+                UIFont *hiFont = [UIFont boldSystemFontOfSize:fs + 1];
+                UIColor *dim = [UIColor colorWithWhite:1.0 alpha:0.45];
+                UIColor *hi = [UIColor whiteColor];
+                NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+                ps.alignment = NSTextAlignmentCenter;
+                ps.lineSpacing = 4;
+                NSDictionary *dDim = @{NSFontAttributeName: normalFont,
+                                       NSForegroundColorAttributeName: dim,
+                                       NSParagraphStyleAttributeName: ps};
+                NSDictionary *dHi = @{NSFontAttributeName: hiFont,
+                                      NSForegroundColorAttributeName: hi,
+                                      NSParagraphStyleAttributeName: ps};
+                NSMutableAttributedString *as = [[NSMutableAttributedString alloc] init];
+                NSString *prev = (idx > 0) ? lines[idx - 1][1] : @"";
+                NSString *cur  = lines[idx][1];
+                NSString *next = (idx + 1 < (NSInteger)lines.count) ? lines[idx + 1][1] : @"";
+                [as appendAttributedString:[[NSAttributedString alloc]
+                    initWithString:[prev stringByAppendingString:@"\n"] attributes:dDim]];
+                [as appendAttributedString:[[NSAttributedString alloc]
+                    initWithString:[cur stringByAppendingString:@"\n"] attributes:dHi]];
+                [as appendAttributedString:[[NSAttributedString alloc]
+                    initWithString:next attributes:dDim]];
+                attr = as;
+            }
         }
         for (UIView *v in gNPViews) {
             UILabel *lb = objc_getAssociatedObject(v, &kNPLyricKey);
-            if (lb && ![lb.text isEqualToString:text]) lb.text = text;
+            if (!lb) continue;
+            if (attr) {
+                if (![lb.attributedText isEqualToAttributedString:attr]) lb.attributedText = attr;
+            } else if (lb.text.length || lb.attributedText.length) {
+                lb.text = @"";
+            }
         }
     } @catch (NSException *e) {}
 }
@@ -604,6 +637,10 @@ static void npApplyControlToView(UIView *cv, int idx) {
     @try {
         BOOL want = cfgShow[idx] && npWantVisible();
         cv.hidden = !want;
+        // v0.1.73: 系统用 alpha 控制时间条显隐（探测实测 TimeControlsView hidden=0 但 alpha=0.00），
+        // 只改 hidden 无效。时间条该显示时强制把 alpha 恢复到 1。
+        // 只处理 Time(idx=2)，不碰 Route——路由按钮的 alpha 承载蓝字/未播放文字状态，强改会误显。
+        if (idx == 2 && want && cv.alpha < 0.5) cv.alpha = 1.0;
         double s = cfgScale[idx];
         if (s < 0.3) s = 0.3;
         if (s > 3.0) s = 3.0;
@@ -659,7 +696,7 @@ static void npApplyControls(UIView *npView) {
         // 歌词标签位置随布局同步
         UILabel *lb = objc_getAssociatedObject(npView, &kNPLyricKey);
         if (lb) {
-            double h = cfgLyricSize * 1.7;
+            double h = cfgLyricSize * 1.7 * 3 + 8; // v0.1.73: 三行高度
             lb.font = [UIFont systemFontOfSize:(CGFloat)cfgLyricSize];
             lb.frame = CGRectMake(0,
                                   (CGFloat)(npView.bounds.size.height - h - 4 + cfgLyricY),
@@ -730,7 +767,7 @@ static void npEnsureLyricLabel(UIView *npView) {
         lb.textColor = [UIColor whiteColor];
         lb.shadowColor = [UIColor colorWithWhite:0 alpha:0.6];
         lb.shadowOffset = CGSizeMake(0, 1);
-        lb.numberOfLines = 1;
+        lb.numberOfLines = 3; // v0.1.73: 三行滚动歌词
         lb.font = [UIFont systemFontOfSize:13];
         lb.userInteractionEnabled = NO;
         lb.hidden = NO;
