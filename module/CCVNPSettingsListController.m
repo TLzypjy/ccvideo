@@ -40,15 +40,10 @@
         [self.contentView addSubview:_rowTitle];
 
         _toggle = [[UISwitch alloc] init];
-        // v0.1.70：iOS16 上 UISwitch 在 PSTableCell 里根本收不到触摸（hitTest 转发也无效）。
-        // 关掉开关自身交互，改为整行 tap 手势接管：点行任意位置切换开关，绕开系统触摸链。
+        // v0.1.71：开关不再依赖 cell 内触摸（iOS16 下 UISwitch/hitTest/tap 全部试过无效）。
+        // cell 只负责显示；切换由控制器的根视图兜底手势统一处理（主页模块行验证过可靠）。
         _toggle.userInteractionEnabled = NO;
         [self.contentView addSubview:_toggle];
-
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                            action:@selector(rowTapped:)];
-        tap.cancelsTouchesInView = NO;
-        [self.contentView addGestureRecognizer:tap];
 
         [self applySwitchSpecifier:specifier];
     }
@@ -69,13 +64,6 @@
     id v = key.length ? [CCVPrefs() objectForKey:key] : nil;
     BOOL def = [[specifier propertyForKey:@"npDefault"] boolValue];
     _toggle.on = (v == nil) ? def : [v boolValue];
-}
-
-// 整行点击：翻转开关并触发控制器 npSwitchChanged:（tag 已按 specifier 更新）
-- (void)rowTapped:(UITapGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    self.toggle.on = !self.toggle.on;
-    [self.toggle sendActionsForControlEvents:UIControlEventValueChanged];
 }
 
 - (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
@@ -509,7 +497,14 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         NSIndexPath *ip = [tv indexPathForRowAtPoint:[g locationInView:tv]];
         if (!ip) return;
         PSSpecifier *spec = [self ccvSpecifierAtIndexPath:ip];
+        UITableViewCell *realCell = [tv cellForRowAtIndexPath:ip];
+        CCVLog(@"np-tap: fallback key=%@ cellClass=%@ realCell=%@ pt=%@",
+               [spec propertyForKey:@"npKey"] ?: @"(nil)",
+               NSStringFromClass([spec propertyForKey:@"cellClass"]),
+               NSStringFromClass([realCell class]),
+               NSStringFromCGPoint([g locationInView:tv]));
         if (!spec) return;
+        if ([self handleSwitchSpecifier:spec indexPath:ip tableView:tv]) return;
         if ([[spec propertyForKey:@"isLibrary"] boolValue]) {
             [self openLibrary:spec];
         } else if ([[spec propertyForKey:@"isLayoutCtrl"] boolValue]) {
@@ -518,6 +513,38 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
             [self openLyricsImport:spec];
         }
     } @catch (NSException *e) {}
+}
+
+// v0.1.71：开关切换统一在控制器处理（cell 内触摸 iOS16 全部无效）。
+// 命中开关行 → 翻转偏好 + 发通知 + 刷新该行；返回 YES 表示已消费这次点击。
+- (BOOL)handleSwitchSpecifier:(PSSpecifier *)spec indexPath:(NSIndexPath *)ip tableView:(UITableView *)tv {
+    NSString *key = [spec propertyForKey:@"npKey"];
+    // 只认开关的 7 个键，避免误伤滑杆/分段（不依赖 cellClass 属性，iOS16 读出可能是字符串）
+    static NSArray *switchKeys = nil;
+    if (!switchKeys) switchKeys = @[@"NPShowHeader", @"NPShowTransport", @"NPShowTime",
+                                    @"NPShowVolume", @"NPShowArtwork", @"NPShowRoute", @"NPLyricsEnabled"];
+    if (key.length == 0 || ![switchKeys containsObject:key]) return NO;
+    // 防抖：fallbackTap 和 didSelect 可能同时触发同一次点击
+    NSTimeInterval now = [[NSDate date] timeIntervalSinceReferenceDate];
+    if (now - self.ccvLastRowActionAt < 0.25) return YES;
+    self.ccvLastRowActionAt = now;
+
+    id v = [CCVPrefs() objectForKey:key];
+    BOOL def = [[spec propertyForKey:@"npDefault"] boolValue];
+    BOOL on = (v == nil) ? def : [v boolValue];
+    [CCVPrefs() setBool:!on forKey:key];
+    [CCVPrefs() synchronize];
+    CCVLog(@"np-switch: %@ -> %@", key, !on ? @"ON" : @"OFF");
+    CCVPostDarwin(CCVDarwinSettingsChanged);
+
+    // 刷新这一行的开关显示：优先直接改可见 cell 的 toggle，避免 reload 时机问题
+    CCVSwitchRowCell *sc = (CCVSwitchRowCell *)[tv cellForRowAtIndexPath:ip];
+    if ([sc isKindOfClass:[CCVSwitchRowCell class]]) {
+        [sc applySwitchSpecifier:spec];
+    } else if (tv && ip) {
+        [tv reloadRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationNone];
+    }
+    return YES;
 }
 
 // iOS16 specifierAtIndexPath 兜底：按"组=节、其余 specifier=行"重放映射（主页同款）
@@ -562,6 +589,11 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self ccvSpecifierAtIndexPath:indexPath];
+    CCVLog(@"np-tap: didSelect key=%@ cell=%@", [spec propertyForKey:@"npKey"] ?: @"(nil)", NSStringFromClass([spec propertyForKey:@"cellClass"]));
+    if (spec && [self handleSwitchSpecifier:spec indexPath:indexPath tableView:tableView]) {
+        [tableView deselectRowAtIndexPath:indexPath animated:NO];
+        return;
+    }
     if (spec && [[spec propertyForKey:@"isLibrary"] boolValue]) {
         [self openLibrary:spec];
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
