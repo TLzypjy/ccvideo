@@ -446,6 +446,10 @@ static void npPollOnce(void) {
         }
         npRefreshCfg(); // 每秒同步一次偏好（设置变更 Darwin 通知丢了也能自愈）
         npWatchdog();   // v0.1.57: 播放停滞自动恢复
+        // v0.1.60: 每秒重扫一次控件显隐——输出设备按钮可能在系统布局后才出现，
+        // 且系统可能在布局时把 hidden 改回去
+        for (UIView *v in gNPViews) npApplyControls(v);
+        for (UIView *v in gNPStripViews) npApplyControls(v);
     } @catch (NSException *e) {}
 }
 
@@ -581,6 +585,37 @@ static void npApplyControlToView(UIView *cv, int idx) {
     } @catch (NSException *e) {}
 }
 
+// v0.1.60: 递归扫描模块容器里所有层级的"输出设备/AirPlay"按钮——
+// 它可能是 MRUTransportButton（探测日志里 Header 内有 frame={{113,-5},{44,44}} 的两个），
+// 也可能是 MRUControlCenterButton 的嵌套子视图，固定在 superview 第一层找不到。
+static const char kNPRouteOrigHiddenKey;
+static void npScanRouteButtons(UIView *v, int depth) {
+    if (!v || depth > 8) return;
+    for (UIView *sub in [v subviews]) {
+        NSString *c = NSStringFromClass([sub class]);
+        BOOL isRouteBtn = [c containsString:@"ControlCenterButton"] ||
+                          [c containsString:@"OutputDevice"] ||
+                          [c containsString:@"RouteButton"] ||
+                          [c containsString:@"RouteView"] ||
+                          // Header 内右上角 frame x>90 的 MRUTransportButton（AirPlay 路由按钮）
+                          ([c containsString:@"MRUTransportButton"] && CGRectGetMinX(sub.frame) > 90);
+        if (isRouteBtn) {
+            // 记住系统原始 hidden，显示时还原（不破坏系统自己的隐藏逻辑）；不套 transform
+            if (!objc_getAssociatedObject(sub, &kNPRouteOrigHiddenKey)) {
+                objc_setAssociatedObject(sub, &kNPRouteOrigHiddenKey,
+                                         @(sub.hidden), OBJC_ASSOCIATION_RETAIN);
+            }
+            if (!npWantVisible() || !cfgShow[5]) {
+                sub.hidden = YES;
+            } else {
+                NSNumber *orig = objc_getAssociatedObject(sub, &kNPRouteOrigHiddenKey);
+                sub.hidden = orig ? orig.boolValue : NO;
+            }
+        }
+        npScanRouteButtons(sub, depth + 1);
+    }
+}
+
 // 对一个模块视图（网格 MRUNowPlayingView 或紧凑条 CellContentView）应用显隐/布局
 static void npApplyControls(UIView *npView) {
     @try {
@@ -592,19 +627,8 @@ static void npApplyControls(UIView *npView) {
             else if ([c containsString:@"VolumeControlsView"])       npApplyControlToView(sub, 3);
             else if ([c containsString:@"ArtworkView"])              npApplyControlToView(sub, 4);
         }
-        // v0.1.58: 输出设备(AirPlay)按钮 MRUControlCenterButton 是 MRUNowPlayingView
-        // 的兄弟视图（在同一个 170x170 容器里，不在 npView 内部）——从父视图找出来一起管
-        UIView *container = npView.superview;
-        for (UIView *sib in [container subviews]) {
-            if (sib == npView) continue;
-            NSString *sc = NSStringFromClass([sib class]);
-            if ([sc containsString:@"ControlCenterButton"] ||
-                [sc containsString:@"OutputDevice"] ||
-                [sc containsString:@"RouteButton"] ||
-                [sc containsString:@"RouteView"]) {
-                npApplyControlToView(sib, 5);
-            }
-        }
+        // v0.1.60: 从父容器递归扫所有层级的输出设备按钮
+        npScanRouteButtons(npView.superview ?: npView, 0);
         // 歌词标签位置随布局同步
         UILabel *lb = objc_getAssociatedObject(npView, &kNPLyricKey);
         if (lb) {
