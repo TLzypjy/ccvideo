@@ -70,6 +70,16 @@
     _toggle.frame = CGRectMake(w - 66, (h - 31) / 2, 51, 31);
 }
 
+// v0.1.69：iOS16 上 PSTableCell 基类会吃掉 UISwitch 触摸（分段/滑杆 cell 都有 hitTest 所以能点）
+// 命中开关区域直接把触摸交给 toggle，开关才能正常切换
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    CGPoint local = [self convertPoint:point toView:self.toggle];
+    if (self.toggle && ![self.toggle isHidden] && [self.toggle pointInside:local withEvent:event]) {
+        return self.toggle;
+    }
+    return [super hitTest:point withEvent:event];
+}
+
 @end
 
 // ---------- 显隐行为分段 cell（同显示模式卡片样式） ----------
