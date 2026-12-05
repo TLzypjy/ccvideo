@@ -49,8 +49,8 @@ static NSInteger cfgBehavior = 0;    // 0 跟播放显隐 / 1 始终显示
 static BOOL    cfgLyricOn = NO;
 static double  cfgLyricSize = 13;
 static double  cfgLyricY = 0;
-static BOOL    gNPToggleShow = NO;   // v0.1.58: 点击切换控件显示（YES=强制显示 / NO=强制隐藏）
-static BOOL    gNPToggleTouched = NO; // 用户是否点过（点过后以点击状态为准，不再自动跟随播放）
+static BOOL    gNPToggleShow = NO;    // v0.1.58: 没歌时点击临时显示控件
+static NSTimeInterval gNPToggleShownAt = 0; // 点击显示的时刻（3 秒自动隐藏用，防旧定时器误伤）
 static dispatch_source_t gNPPollTimer = nil;
 
 // 媒体状态（MediaRemote 私有框架，dlsym 弱依赖，SB 进程里系统自己也在用）
@@ -417,6 +417,7 @@ static void npPollOnce(void) {
             npMRGetPlaying(dispatch_get_main_queue(), ^(BOOL playing) {
                 BOOL stateChanged = (playing != gNPPlaying);
                 gNPPlaying = playing;
+                if (playing) gNPToggleShow = NO; // 开始播歌：清掉没歌时的临时显示状态
                 if (npMRGetInfo) {
                     npMRGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
                         @try {
@@ -562,9 +563,9 @@ static void npUpdateLyricsText(void) {
 // v0.1.58: 跟播放显隐模式下，gNPToggleShow 由点击切换（点一下显示/再点隐藏）；
 // 未点击时按"是否在播音乐"自动显隐。始终显示模式下不受影响。
 static BOOL npWantVisible(void) {
-    if (cfgBehavior != 0) return YES;          // 始终显示
-    if (gNPToggleTouched) return gNPToggleShow; // 用户点过：以点击状态为准
-    return gNPPlaying;                          // 没点过：跟随播放状态
+    if (cfgBehavior != 0) return YES;      // 始终显示模式
+    if (gNPPlaying) return YES;             // 有歌在播：控件一直显示
+    return gNPToggleShow;                   // 没歌：点击临时显示（3 秒后自动收起）
 }
 
 static void npApplyControlToView(UIView *cv, int idx) {
@@ -626,14 +627,33 @@ static void npApplyAll(void) {
     } @catch (NSException *e) {}
 }
 
-// v0.1.58: 点击模块 = 控件显示/隐藏切换（点一下显示，再点一下隐藏）
+// v0.1.59: 没歌时点击模块 → 显示控件，3 秒后自动收起；3 秒内再点 → 立刻收起。
+// 有歌播放时控件常显，点击不生效。
 static void npTapPeek(void) {
     @try {
         if (cfgBehavior != 0) return; // 始终显示模式下不需要切换
-        gNPToggleTouched = YES;
-        gNPToggleShow = !gNPToggleShow;
-        npApplyAll();
-        CCVLog(@"np-bg: 点击切换控件 -> %@", gNPToggleShow ? @"显示" : @"隐藏");
+        if (gNPPlaying) return;       // 有歌时控件本来常显，点击忽略
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (gNPToggleShow && now - gNPToggleShownAt < 0.4) return; // 双击防抖
+        if (gNPToggleShow) {
+            gNPToggleShow = NO; // 3 秒内再点 → 立即隐藏
+            CCVLog(@"np-bg: 点击收起控件");
+            npApplyAll();
+        } else {
+            gNPToggleShow = YES;
+            gNPToggleShownAt = now;
+            CCVLog(@"np-bg: 点击显示控件，3 秒后自动收起");
+            npApplyAll();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                // 只有仍是同一次点击显示（没被再次点击/没开始播歌）才自动收起
+                if (gNPToggleShow && [NSDate date].timeIntervalSince1970 - gNPToggleShownAt >= 2.9) {
+                    gNPToggleShow = NO;
+                    npApplyAll();
+                    CCVLog(@"np-bg: 3 秒到，自动收起控件");
+                }
+            });
+        }
     } @catch (NSException *e) {}
 }
 

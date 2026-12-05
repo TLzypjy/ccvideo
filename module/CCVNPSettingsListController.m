@@ -432,7 +432,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         // 显隐行为
         PSSpecifier *gBeh = [PSSpecifier preferenceSpecifierNamed:@"显隐行为"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gBeh setProperty:@"跟播放显隐：有歌在播时显示控件，没歌播放时自动隐藏；点击下方模块可切换显示/隐藏（再点一下收起）。\n始终显示：控件一直显示（上面开关关掉的控件仍不显示）。" forKey:@"footerText"];
+        [gBeh setProperty:@"跟播放显隐：有歌播放时控件一直显示；没歌播放时控件自动隐藏，点一下模块显示、再点立刻收起，点了不理会 3 秒后自动收起。\n始终显示：控件一直显示（上面开关关掉的控件仍不显示）。" forKey:@"footerText"];
         [specs addObject:gBeh];
         PSSpecifier *beh = [PSSpecifier preferenceSpecifierNamed:@"显隐行为"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
