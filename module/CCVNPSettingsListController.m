@@ -15,6 +15,8 @@
 @interface CCVSwitchRowCell : PSTableCell
 @property (nonatomic, strong) UILabel *rowTitle;
 @property (nonatomic, strong) UISwitch *toggle;
+@property (nonatomic, strong) PSSpecifier *ccvSpec;
+- (void)applySwitchSpecifier:(PSSpecifier *)specifier;
 @end
 
 @implementation CCVSwitchRowCell
@@ -38,28 +40,47 @@
         [self.contentView addSubview:_rowTitle];
 
         _toggle = [[UISwitch alloc] init];
-        _toggle.tag = [[specifier propertyForKey:@"npTag"] integerValue];
-        NSString *key = [specifier propertyForKey:@"npKey"];
-        id v = key.length ? [CCVPrefs() objectForKey:key] : nil;
-        BOOL def = [[specifier propertyForKey:@"npDefault"] boolValue];
-        _toggle.on = (v == nil) ? def : [v boolValue];
-        if (specifier.target) {
-            [_toggle addTarget:specifier.target action:@selector(npSwitchChanged:)
-              forControlEvents:UIControlEventValueChanged];
-        }
+        // v0.1.70：iOS16 上 UISwitch 在 PSTableCell 里根本收不到触摸（hitTest 转发也无效）。
+        // 关掉开关自身交互，改为整行 tap 手势接管：点行任意位置切换开关，绕开系统触摸链。
+        _toggle.userInteractionEnabled = NO;
         [self.contentView addSubview:_toggle];
-        _rowTitle.text = specifier.name ?: @"";
+
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(rowTapped:)];
+        tap.cancelsTouchesInView = NO;
+        [self.contentView addGestureRecognizer:tap];
+
+        [self applySwitchSpecifier:specifier];
     }
     return self;
 }
 
-- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
-    [super refreshCellContentsWithSpecifier:specifier];
+// 按 specifier 刷新标题/开关状态/target（复用时 tag 也会变，必须一起更新）
+- (void)applySwitchSpecifier:(PSSpecifier *)specifier {
+    self.ccvSpec = specifier;
     _rowTitle.text = specifier.name ?: @"";
+    _toggle.tag = [[specifier propertyForKey:@"npTag"] integerValue];
+    [_toggle removeTarget:nil action:NULL forControlEvents:UIControlEventValueChanged];
+    if (specifier.target) {
+        [_toggle addTarget:specifier.target action:@selector(npSwitchChanged:)
+          forControlEvents:UIControlEventValueChanged];
+    }
     NSString *key = [specifier propertyForKey:@"npKey"];
     id v = key.length ? [CCVPrefs() objectForKey:key] : nil;
     BOOL def = [[specifier propertyForKey:@"npDefault"] boolValue];
     _toggle.on = (v == nil) ? def : [v boolValue];
+}
+
+// 整行点击：翻转开关并触发控制器 npSwitchChanged:（tag 已按 specifier 更新）
+- (void)rowTapped:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    self.toggle.on = !self.toggle.on;
+    [self.toggle sendActionsForControlEvents:UIControlEventValueChanged];
+}
+
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
+    [super refreshCellContentsWithSpecifier:specifier];
+    [self applySwitchSpecifier:specifier];
 }
 
 - (void)layoutSubviews {
@@ -68,16 +89,6 @@
     CGFloat h = self.contentView.bounds.size.height;
     _rowTitle.frame = CGRectMake(20, (h - 16) / 2, w - 90, 16);
     _toggle.frame = CGRectMake(w - 66, (h - 31) / 2, 51, 31);
-}
-
-// v0.1.69：iOS16 上 PSTableCell 基类会吃掉 UISwitch 触摸（分段/滑杆 cell 都有 hitTest 所以能点）
-// 命中开关区域直接把触摸交给 toggle，开关才能正常切换
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    CGPoint local = [self convertPoint:point toView:self.toggle];
-    if (self.toggle && ![self.toggle isHidden] && [self.toggle pointInside:local withEvent:event]) {
-        return self.toggle;
-    }
-    return [super hitTest:point withEvent:event];
 }
 
 @end
@@ -542,6 +553,9 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     if (spec && [spec propertyForKey:@"cellClass"] == [CCVRowCell class] && [cell isKindOfClass:[CCVRowCell class]]) {
         ((CCVRowCell *)cell).ccvSpec = spec;
         [((CCVRowCell *)cell) applySpecifierStyle];
+    }
+    if (spec && [spec propertyForKey:@"cellClass"] == [CCVSwitchRowCell class] && [cell isKindOfClass:[CCVSwitchRowCell class]]) {
+        [((CCVSwitchRowCell *)cell) applySwitchSpecifier:spec]; // 复用时 tag/state 刷新
     }
     return cell;
 }
