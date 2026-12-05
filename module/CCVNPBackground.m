@@ -586,10 +586,11 @@ static void npApplyControlToView(UIView *cv, int idx) {
     } @catch (NSException *e) {}
 }
 
-// v0.1.60: 递归扫描模块容器里所有层级的"输出设备/AirPlay"按钮——
-// 它可能是 MRUTransportButton（探测日志里 Header 内有 frame={{113,-5},{44,44}} 的两个），
-// 也可能是 MRUControlCenterButton 的嵌套子视图，固定在 superview 第一层找不到。
-// v0.1.61: 显示时同时点亮 alpha——系统没歌时把这些按钮 alpha 压到 0，只开 hidden 看不见
+// v0.1.62: 递归扫描模块容器里所有层级的"输出设备/AirPlay"按钮。
+// 只管 hidden，不碰 alpha——系统用 alpha 控制白色图标/蓝色高亮/路由文字的状态切换，
+// 强制点亮会把系统隐藏的状态指示（蓝色 AirPlay、"未在播放"文字）误显出来。
+// 匹配到时把详情写日志（每视图一次），便于按真实类名精确调整。
+static const char kNPRouteLoggedKey;
 static void npScanRouteButtons(UIView *v, int depth) {
     if (!v || depth > 8) return;
     for (UIView *sub in [v subviews]) {
@@ -598,17 +599,15 @@ static void npScanRouteButtons(UIView *v, int depth) {
                           [c containsString:@"OutputDevice"] ||
                           [c containsString:@"RouteButton"] ||
                           [c containsString:@"RouteView"] ||
-                          [c containsString:@"RouteLabel"] ||
-                          // Header 内右上角的 MRUTransportButton（AirPlay 路由按钮，y<0 区分播放键）
-                          ([c containsString:@"MRUTransportButton"] &&
-                           CGRectGetMinX(sub.frame) > 90 && CGRectGetMinY(sub.frame) < 0);
+                          // 右上角的 MRUTransportButton（含 Header 内 y<0 和播放条内 x>90 的）
+                          ([c containsString:@"MRUTransportButton"] && CGRectGetMinX(sub.frame) > 90);
         if (isRouteBtn) {
-            if (!npWantVisible() || !cfgShow[5]) {
-                sub.hidden = YES; // 隐藏 = 所有控件一起藏
-            } else {
-                sub.hidden = NO;
-                // 右上角图标（y<0）：系统把 alpha 压到 0，显示模式强制点亮
-                if (CGRectGetMinY(sub.frame) < 0 && sub.alpha < 0.05) sub.alpha = 1;
+            sub.hidden = !npWantVisible() || !cfgShow[5];
+            if (!objc_getAssociatedObject(sub, &kNPRouteLoggedKey)) {
+                objc_setAssociatedObject(sub, &kNPRouteLoggedKey, @YES, OBJC_ASSOCIATION_RETAIN);
+                CCVLog(@"np-bg: 路由按钮 %@ frame=%@ hidden=%d alpha=%.2f 父=%@",
+                       c, NSStringFromCGRect(sub.frame), sub.hidden, sub.alpha,
+                       NSStringFromClass([[sub superview] class]));
             }
         }
         npScanRouteButtons(sub, depth + 1);
