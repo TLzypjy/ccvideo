@@ -10,6 +10,8 @@ include $(THEOS_MAKE_PATH)/aggregate.mk
 # after-stage 必须在顶层 Makefile（子项目的 after-stage 不会被 toplevel stage 调用）。
 # staging 树不含 install prefix（deb 打包时统一加 /var/jb）。
 # 末尾 chmod 0777：把 ControlCenter/Bundles 目录做成 mobile 可写（SpringBoard 拷贝新模块用）。
+# v0.2.2：CCVideoNP.bundle 由 np/ 子项目独立编译、自带 Info.plist，这里绝不能复制
+# CCVideo 的二进制或覆盖它的 Info.plist（共用 Mach-O 会让 swizzle/category 各注册两遍）。
 after-stage::
 	$(ECHO_NOTHING)CCBIN="$(THEOS_STAGING_DIR)/Library/ControlCenter/Bundles/CCVideo.bundle"; \
 	PEND="$(THEOS_STAGING_DIR)/Library/CCVideoPendingBundles"; \
@@ -23,8 +25,4 @@ after-stage::
 		    "$$CCBIN/Info.plist" > "$$d/Info.plist" || exit 1; \
 		cp "$$CCBIN/CCVideo" "$$d/CCVideo" || exit 1; \
 	done; \
-	# v0.2.2: CCVideoNP.bundle 由 np/ 子项目独立编译、自带正确 Info.plist。
-	# 这里绝不能再复制 CCVideo 的二进制或覆盖它的 Info.plist——
-	# 两个 bundle 共用同一 Mach-O 会让 CCVSBProbe 的 swizzle/category 各注册两遍 →
-	# ccv_didMoveToWindow 自递归 → SpringBoard 栈溢出安全模式。
 	chmod 0777 "$(THEOS_STAGING_DIR)/Library/ControlCenter/Bundles"$(ECHO_END)
