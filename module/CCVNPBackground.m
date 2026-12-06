@@ -76,6 +76,7 @@ static NSString *gNPAutoArtist = nil;     // 上一个 artist 文本（歌词行
 static double  gNPAutoArtistTime = 0;     // 该行开始时刻（播放进度秒）
 static NSInteger gNPAutoChanges = 0;      // 同歌内 artist 变化次数（>=2 判定滚动歌词）
 static NSMutableArray *gNPAutoLines = nil; // @[ @[秒, 文本], ... ] 已采集的歌词行
+static NSInteger gNPHiddenSysLyric = 0;   // v0.1.82: 已隐藏的系统原生歌词行数（诊断用）
 
 static NSString *npKey(NSString *base) { return CCVKeyForModule(base, NP_MODULE_INDEX); }
 
@@ -717,10 +718,11 @@ static void npUpdateLyricsText(void) {
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         if (now - lastLyricState > 10) {
             lastLyricState = now;
-            CCVLog(@"np-bg: 歌词状态 on=%d playing=%d title=%@ lines=%lu idx=%ld size=%.1f y=%.1f t=%.1f 自动采集=%lu行/变化%ld次 当前=%@",
+            CCVLog(@"np-bg: 歌词状态 on=%d playing=%d title=%@ lines=%lu idx=%ld size=%.1f y=%.1f t=%.1f 自动采集=%lu行/变化%ld次 当前=%@ 系统行隐藏=%ld",
                    cfgLyricOn, gNPPlaying, gNPTitle, (unsigned long)lineCount,
                    (long)curIdx, cfgLyricSize, cfgLyricY, npCurrentElapsed(),
-                   (unsigned long)gNPAutoLines.count, (long)gNPAutoChanges, gNPAutoArtist ?: @"");
+                   (unsigned long)gNPAutoLines.count, (long)gNPAutoChanges, gNPAutoArtist ?: @"",
+                   (long)gNPHiddenSysLyric);
         }
         for (UIView *v in gNPViews) {
             UILabel *lb = objc_getAssociatedObject(v, &kNPLyricKey);
@@ -904,6 +906,28 @@ static void npScanRouteButtons(UIView *v, int depth) {
     }
 }
 
+// v0.1.82: 隐藏系统原本显示的歌词行。音乐 App 把滚动歌词塞进 MediaRemote 的 artist 字段，
+// 控制中心 Header 副标题会原样显示这一行；我们已自行采集渲染三行，必须把系统那行藏掉，
+// 否则同一句歌词显示两遍。按"文本等于当前歌词行"匹配，不依赖私有类名。
+static void npHideSystemLyricLine(UIView *v, int depth) {
+    if (!v || depth > 10) return;
+    for (UIView *sub in [v subviews]) {
+        if (objc_getAssociatedObject(sub, &kNPLyricKey)) continue; // 跳过我们自己加的歌词 label
+        @try {
+            if (gNPAutoLines.count && gNPArtist.length &&
+                [sub respondsToSelector:@selector(text)]) {
+                NSString *txt = [(NSString *)[(id)sub text] stringByTrimmingCharactersInSet:
+                                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if ([txt isEqualToString:gNPArtist] && !sub.hidden) {
+                    sub.hidden = YES;
+                    gNPHiddenSysLyric++;
+                }
+            }
+        } @catch (NSException *e) {}
+        npHideSystemLyricLine(sub, depth + 1);
+    }
+}
+
 // 对一个模块视图（网格 MRUNowPlayingView 或紧凑条 CellContentView）应用显隐/布局
 static void npApplyControls(UIView *npView) {
     @try {
@@ -920,6 +944,8 @@ static void npApplyControls(UIView *npView) {
         }
         // v0.1.60: 从父容器递归扫所有层级的输出设备按钮
         npScanRouteButtons(npView.superview ?: npView, 0);
+        // v0.1.82: 隐藏系统副标题里重复显示的那行歌词（我们已自行渲染）
+        npHideSystemLyricLine(npView, 0);
         // 歌词标签位置随布局同步
         UILabel *lb = objc_getAssociatedObject(npView, &kNPLyricKey);
         if (lb) {
