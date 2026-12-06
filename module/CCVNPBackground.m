@@ -744,6 +744,9 @@ static void npUpdateLyricsText(void) {
         for (UIView *v in gNPViews) {
             UILabel *lb = objc_getAssociatedObject(v, &kNPLyricKey);
             if (!lb) continue;
+            // v0.1.84: 双保险——每次渲染强制恢复可见。隐藏系统行的递归扫描即使误伤了
+            // 本 label（异步回调与轮询存在时序竞争），下一轮渲染也会立刻救回来。
+            if (lb.hidden) lb.hidden = NO;
             if (attr) {
                 if (![lb.attributedText isEqualToAttributedString:attr]) lb.attributedText = attr;
             } else if (lb.text.length || lb.attributedText.length) {
@@ -1058,6 +1061,11 @@ static void npEnsureLyricLabel(UIView *npView) {
         lb.hidden = NO;
         [npView addSubview:lb];
         objc_setAssociatedObject(npView, &kNPLyricKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // v0.1.84: 给 label 自身也打标记。npHideSystemLyricLine 递归扫描子视图时按
+        // objc_getAssociatedObject(sub, &kNPLyricKey) 跳过自己的歌词 label，但原来标记
+        // 只挂在 npView 上、label 身上没有——单行歌词时 label.text 恰好等于当前歌词行，
+        // 会被当成"系统那行"误隐藏，且 npUpdateLyricsText 从不改回 hidden，导致歌词永久消失。
+        objc_setAssociatedObject(lb, &kNPLyricKey, @YES, OBJC_ASSOCIATION_RETAIN);
     } @catch (NSException *e) {}
 }
 
