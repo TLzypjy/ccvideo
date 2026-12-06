@@ -676,34 +676,33 @@ static const char kNPTimeOrigSizeKey;
 static NSTimeInterval gNPLastTimeDiag = 0; // v0.1.78: 时间条诊断日志节流
 static int gNPTimeLayoutCount = 0;         // v0.1.78: 时间控件 layout hook 触发次数
 
-// v0.1.74: 时间进度条样式——缩放 MRUSlider + 内部轨道/填充颜色。
-// v0.1.77: 改用 transform 缩放（frame 会被 TimeControlsView 的系统布局覆盖，transform 不会）。
+// v0.1.74: 时间进度条样式——设置 MRUSlider 尺寸 + 内部轨道/填充颜色。
+// v0.1.80: 日志实证 transform 缩放被 MRUSlider 的 Auto Layout 反向抵消——
+//   系统把 bounds 改成"目标尺寸/scale"，bounds*scale 恒等于约 107x7，
+//   所以调 cfgW/cfgH 完全没反应。改为直接写 frame，靠 layout hook 在系统布局后重应用。
 // MRUSlider 结构（探测实测）：3 个 UIView 子层（轨底/填充/滑块），宽度随进度变化。
 static void npApplyTimeStyle(UIView *timeView) {
     @try {
         for (UIView *sub in [timeView subviews]) {
             if (![NSStringFromClass([sub class]) containsString:@"MRUSlider"]) continue;
-            // v0.1.78 诊断（10s 节流）：父容器类名 + Slider 实际 bounds/scale + 偏好值，
-            // 用来判断"调了没效果"是偏好没读到、hook 没触发还是被系统布局覆盖。
+            // v0.1.80 诊断（10s 节流）：记录 hook 是否真把 frame 写成目标值
             NSTimeInterval now = [NSDate date].timeIntervalSince1970;
             if (now - gNPLastTimeDiag > 10) {
                 gNPLastTimeDiag = now;
-                CCVLog(@"np-bg: 时间条诊断 cls=%@ cfgW=%.1f cfgH=%.1f bounds=%@ scale=%.2f/%.2f kids=%lu",
+                CCVLog(@"np-bg: 时间条诊断 cls=%@ cfgW=%.1f cfgH=%.1f frame=%@ scale=%.2f/%.2f kids=%lu",
                        NSStringFromClass([timeView class]), cfgTimeW, cfgTimeH,
-                       NSStringFromCGRect(sub.bounds), sub.transform.a, sub.transform.d,
+                       NSStringFromCGRect(sub.frame), sub.transform.a, sub.transform.d,
                        (unsigned long)[sub subviews].count);
             }
-            // 原始尺寸（第一次记录，之后始终以它为基准）
-            NSValue *ov = objc_getAssociatedObject(sub, &kNPTimeOrigSizeKey);
-            CGSize orig = ov ? [ov CGSizeValue] : sub.bounds.size;
-            if (!ov) objc_setAssociatedObject(sub, &kNPTimeOrigSizeKey,
-                                              [NSValue valueWithCGSize:orig], OBJC_ASSOCIATION_RETAIN);
-            CGFloat w = cfgTimeW > 0 ? cfgTimeW : orig.width;
-            CGFloat h = cfgTimeH > 0 ? cfgTimeH : orig.height;
-            CGFloat sx = orig.width > 0 ? w / orig.width : 1.0;
-            CGFloat sy = orig.height > 0 ? h / orig.height : 1.0;
-            CGAffineTransform want = CGAffineTransformMakeScale((CGFloat)sx, (CGFloat)sy);
-            if (!CGAffineTransformEqualToTransform(sub.transform, want)) sub.transform = want;
+            // 清掉旧版残留的 transform，避免与直接写 frame 叠加
+            if (!CGAffineTransformIsIdentity(sub.transform)) sub.transform = CGAffineTransformIdentity;
+            CGFloat w = cfgTimeW > 0 ? cfgTimeW : sub.bounds.size.width;
+            CGFloat h = cfgTimeH > 0 ? cfgTimeH : sub.bounds.size.height;
+            CGRect f = sub.frame;
+            if (fabs(f.size.width - w) > 0.5 || fabs(f.size.height - h) > 0.5) {
+                f.size = CGSizeMake(w, h);
+                sub.frame = f;
+            }
             // 颜色：遍历 MRUSlider 子层——区分轨底/填充。
             // 用宽度区分：填充层宽度随播放进度变（0~w），轨底通常是满宽。
             UIColor *play = npColorFromHex(cfgTimePlayColor);
