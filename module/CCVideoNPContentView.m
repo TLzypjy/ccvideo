@@ -3,7 +3,6 @@
 // 系统 layout 再怎么重排也影响不到这里，从根上消除“改了又被改回去”的卡顿和闪烁。
 #import "CCVideoNPModule.h"
 #import "CCVideoPrefs.h"
-#import "CCVideoNPBridge.h"
 #import <AVFoundation/AVFoundation.h>
 #import <dlfcn.h>
 #import <math.h>
@@ -288,7 +287,11 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     [self updatePlayButton];
 
     npLoadMediaRemote();
-    CCVNPSetSelfDrawnActive(YES);
+    // v0.2.2: 自绘模块是独立 bundle，不能直接调 CCVideo.bundle 的 CCVNPSetSelfDrawnActive
+    // （符号不属于本二进制）。改走偏好键 + Darwin 通知，跨 bundle 让旧 MRU hook 停播。
+    [CCVPrefs() setBool:YES forKey:@"NPSelfDrawnActive"];
+    [CCVPrefs() synchronize];
+    CCVPostDarwin(CCVDarwinSelfDrawnChanged);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)self,
                                     npSettingsCallback,
@@ -316,7 +319,9 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)dealloc {
-    CCVNPSetSelfDrawnActive(NO);
+    [CCVPrefs() setBool:NO forKey:@"NPSelfDrawnActive"];
+    [CCVPrefs() synchronize];
+    CCVPostDarwin(CCVDarwinSelfDrawnChanged);
     [_uiTimer invalidate];
     [_mediaTimer invalidate];
     CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self);

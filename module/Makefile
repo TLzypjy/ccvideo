@@ -7,7 +7,10 @@ include $(THEOS)/makefiles/common.mk
 # 控制中心模块 bundle（模块 1 常驻；模块 2~8 由根 Makefile 的 after-stage 打包进 PendingBundles）
 BUNDLE_NAME = CCVideo
 CCVideo_BUNDLE_EXTENSION = bundle
-CCVideo_FILES = CCVideoPrefs.m CCVideo.m CCVideoContentViewController.m CCVideoSettingsListController.m CCVideoLibraryViewController.m CCVNPSettingsListController.m CCVSBProbe.m CCVNPBackground.m CCVideoNPModule.m CCVideoNPContentView.m
+CCVideo_FILES = CCVideoPrefs.m CCVideo.m CCVideoContentViewController.m CCVideoSettingsListController.m CCVideoLibraryViewController.m CCVNPSettingsListController.m CCVSBProbe.m CCVNPBackground.m
+# v0.2.2: CCVideoNPModule.m/CCVideoNPContentView.m 移到独立子项目 np/ 编译。
+# 不能再跟本 bundle 共用二进制：两个 bundle 同时 dlopen 同一 Mach-O 会让
+# CCVSBProbe 的 UIView category 注册两遍 + swizzle 做两遍 → 自递归栈溢出安全模式。
 CCVideo_CFLAGS = -fobjc-arc
 CCVideo_FRAMEWORKS = UIKit AVFoundation PhotosUI CoreMedia
 CCVideo_PRIVATE_FRAMEWORKS = ControlCenterUIKit Preferences

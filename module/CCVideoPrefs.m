@@ -22,6 +22,7 @@ NSString * const CCVKeyNPSizeH = @"NPSizeH";
 
 NSString * const CCVDarwinSettingsChanged = @"com.wuba.ccvideo/SettingsChanged";
 NSString * const CCVDarwinReloadSizes = @"com.opa334.ccsupport/ReloadSizes";
+NSString * const CCVDarwinSelfDrawnChanged = @"com.wuba.ccvideo/SelfDrawnChanged";
 
 NSUserDefaults *CCVPrefs(void) {
     static NSUserDefaults *prefs = nil;

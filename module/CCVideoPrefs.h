@@ -27,6 +27,7 @@ FOUNDATION_EXPORT NSString * const CCVKeyNPSizeH;       // 自绘播放控制模
 // Darwin 通知
 FOUNDATION_EXPORT NSString * const CCVDarwinSettingsChanged;                  // 本插件：设置变更
 FOUNDATION_EXPORT NSString * const CCVDarwinReloadSizes;                      // CCSupport：重新上报模块尺寸
+FOUNDATION_EXPORT NSString * const CCVDarwinSelfDrawnChanged;                 // 自绘模块挂/离窗：通知旧 MRU hook 让位
 
 // ---------- 工具 ----------
 NSUserDefaults *CCVPrefs(void);

@@ -15,10 +15,18 @@ void CCVNPSettingsChanged(void);
 void CCVNPInstallLayoutHook(Class npClass);
 void CCVNPInstallStripHook(Class stripClass); // v0.1.56 紧凑条控件显隐
 void CCVNPInstallTimeHook(Class timeClass);   // v0.1.77 时间条样式
+void CCVNPSetSelfDrawnActive(BOOL active);    // v0.2.2 自绘模块让位开关（跨 bundle）
 
 static void CCVNPDarwinCallback(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        // v0.2.2: 自绘模块与旧 MRU hook 分属两份独立二进制，全局变量不共享，
+        // 改用偏好键 + Darwin 通知同步"自绘接管"开关。
+        if (name && CFStringCompare(name, (__bridge CFStringRef)CCVDarwinSelfDrawnChanged, 0)
+            == kCFCompareEqualTo) {
+            CCVNPSetSelfDrawnActive([[CCVPrefs() objectForKey:@"NPSelfDrawnActive"] boolValue]);
+            return;
+        }
         CCVNPSettingsChanged();
     });
 }
@@ -306,6 +314,13 @@ __attribute__((constructor)) static void CCVBundleProbeInit(void) {
                                     NULL,
                                     CCVNPDarwinCallback,
                                     (__bridge CFStringRef)CCVDarwinSettingsChanged,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    // v0.2.2: 自绘模块挂/离窗时通知旧 hook 让位（偏好键 NPSelfDrawnActive）
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    NULL,
+                                    CCVNPDarwinCallback,
+                                    (__bridge CFStringRef)CCVDarwinSelfDrawnChanged,
                                     NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 

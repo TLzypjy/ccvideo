@@ -1,6 +1,6 @@
 include $(THEOS)/makefiles/common.mk
 
-SUBPROJECTS += module prefs
+SUBPROJECTS += module prefs np
 
 include $(THEOS_MAKE_PATH)/aggregate.mk
 
@@ -23,13 +23,8 @@ after-stage::
 		    "$$CCBIN/Info.plist" > "$$d/Info.plist" || exit 1; \
 		cp "$$CCBIN/CCVideo" "$$d/CCVideo" || exit 1; \
 	done; \
-	NP="$(THEOS_STAGING_DIR)/Library/ControlCenter/Bundles/CCVideoNP.bundle"; \
-	mkdir -p "$$NP"; \
-	sed -e "s|<string>com\.wuba\.ccvideo</string>|<string>com.wuba.ccvideo.np</string>|" \
-	    -e "s|<string>CCVideo</string>|<string>CCVideoNP</string>|" \
-	    -e "s|<string>视频模块1</string>|<string>播放控制(自绘)</string>|" \
-	    -e "s|<string>CCVideoModule</string>|<string>CCVideoNPModule</string>|" \
-	    -e "s|<string>CCVideoSettingsListController</string>|<string>CCVNPSettingsListController</string>|" \
-	    "$$CCBIN/Info.plist" > "$$NP/Info.plist" || exit 1; \
-	cp "$$CCBIN/CCVideo" "$$NP/CCVideoNP" || exit 1; \
+	# v0.2.2: CCVideoNP.bundle 由 np/ 子项目独立编译、自带正确 Info.plist。
+	# 这里绝不能再复制 CCVideo 的二进制或覆盖它的 Info.plist——
+	# 两个 bundle 共用同一 Mach-O 会让 CCVSBProbe 的 swizzle/category 各注册两遍 →
+	# ccv_didMoveToWindow 自递归 → SpringBoard 栈溢出安全模式。
 	chmod 0777 "$(THEOS_STAGING_DIR)/Library/ControlCenter/Bundles"$(ECHO_END)
