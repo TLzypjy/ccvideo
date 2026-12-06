@@ -461,6 +461,27 @@ static void npPollOnce(void) {
                             gNPElapsed = elapsed;
                             gNPElapsedAt = [NSDate date].timeIntervalSince1970;
                             gNPRate = rate;
+                            // v0.1.86: 诊断——系统 MediaRemote 是否直接推送整首歌词。
+                            // 竞品 CCPlayer 靠 kMRMediaRemoteNowPlayingInfoLyrics 字段拿到歌词。
+                            // 只加日志、不改任何逻辑；把全部字段名一起打出来，防止歌词藏在别的键里。
+                            // 内容相同时不重复打，3 秒节流避免刷屏。
+                            {
+                                NSDictionary *probeD = [d isKindOfClass:[NSDictionary class]] ? d : @{};
+                                id lyObj = probeD[@"kMRMediaRemoteNowPlayingInfoLyrics"];
+                                NSString *lyCls = lyObj ? NSStringFromClass([lyObj class]) : @"(无此字段)";
+                                NSString *lyFull = lyObj ? [lyObj description] : @"";
+                                NSString *lyPeek = lyFull.length > 200 ? [lyFull substringToIndex:200] : lyFull;
+                                NSString *lySig = [NSString stringWithFormat:@"%@|%lu", lyCls, (unsigned long)lyFull.length];
+                                static NSTimeInterval lastLyricProbe = 0;
+                                static NSString *lastLyricSig = nil;
+                                NSTimeInterval probeNow = [NSDate date].timeIntervalSince1970;
+                                if (probeNow - lastLyricProbe > 3 && ![lySig isEqualToString:lastLyricSig]) {
+                                    lastLyricProbe = probeNow;
+                                    lastLyricSig = lySig;
+                                    CCVLog(@"np-bg: 歌词暗门探测 title=%@ 歌词字段类型=%@ 内容=%@ 全部key=%@",
+                                           gNPTitle, lyCls, lyPeek, [probeD allKeys]);
+                                }
+                            }
                             // v0.1.81: 自动采集滚动歌词（artist 字段每 2~3 秒换一句）
                             npFeedAutoLyric(gNPTitle, gNPArtist, elapsed);
                             if (stateChanged || metaChanged) {
