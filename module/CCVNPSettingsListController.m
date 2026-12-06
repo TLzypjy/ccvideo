@@ -714,6 +714,32 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         lib.buttonAction = @selector(openLibrary:);
         [specs addObject:lib];
 
+        // v0.2.1：自绘模块尺寸（X=宽 Y=高，1~4 格，默认 4x2）
+        PSSpecifier *gSize = [PSSpecifier preferenceSpecifierNamed:@"模块尺寸"
+                target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
+        [gSize setProperty:@"控制中心里「播放控制(自绘)」模块的宽高，X=横向格数、Y=纵向格数，各 1~4 格（默认 4x2）。改完控制中心会自动重新排版，不用注销；内容会跟着新尺寸自适应。" forKey:@"footerText"];
+        [specs addObject:gSize];
+        PSSpecifier *npW = [PSSpecifier preferenceSpecifierNamed:@"宽度 X"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [npW setProperty:CCVKeyNPSizeW forKey:@"npKey"];
+        [npW setProperty:@(7) forKey:@"npTag"];
+        [npW setProperty:@1 forKey:@"npMin"];
+        [npW setProperty:@4 forKey:@"npMax"];
+        [npW setProperty:@4 forKey:@"npDefault"];
+        [npW setProperty:@"%.0f" forKey:@"npFmt"];
+        [npW setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+        [specs addObject:npW];
+        PSSpecifier *npH = [PSSpecifier preferenceSpecifierNamed:@"高度 Y"
+                target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
+        [npH setProperty:CCVKeyNPSizeH forKey:@"npKey"];
+        [npH setProperty:@(8) forKey:@"npTag"];
+        [npH setProperty:@1 forKey:@"npMin"];
+        [npH setProperty:@4 forKey:@"npMax"];
+        [npH setProperty:@2 forKey:@"npDefault"];
+        [npH setProperty:@"%.0f" forKey:@"npFmt"];
+        [npH setProperty:[CCVSliderRowCell class] forKey:@"cellClass"];
+        [specs addObject:npH];
+
         // 控件显示
         PSSpecifier *gShow = [PSSpecifier preferenceSpecifierNamed:@"控件显示"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
@@ -869,18 +895,27 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
     CCVPostDarwin(CCVDarwinSettingsChanged);
 }
 
-// 歌词字号/位置滑杆回调（tag 3=字号 4=位置 5=进度条长度 6=进度条粗细；0~2 属于布局编辑页）
+// 歌词字号/位置滑杆回调（tag 3=字号 4=位置 5=进度条长度 6=进度条粗细；7=宽度 8=高度；0~2 属于布局编辑页）
 - (void)npSliderChanged:(UISlider *)sl {
     NSString *key = nil;
     if (sl.tag == 3) key = @"NPLyricsFontSize";
     else if (sl.tag == 4) key = @"NPLyricsOffset";
     else if (sl.tag == 5) key = @"NPTimeWidth";
     else if (sl.tag == 6) key = @"NPTimeHeight";
+    else if (sl.tag == 7) key = CCVKeyNPSizeW;
+    else if (sl.tag == 8) key = CCVKeyNPSizeH;
     else return;
-    [CCVPrefs() setDouble:sl.value forKey:key];
+    NSInteger v = (NSInteger)lround(sl.value);
+    if (sl.tag >= 7) {
+        v = MIN(MAX(v, (NSInteger)1), (NSInteger)4);
+        [CCVPrefs() setInteger:v forKey:key];
+    } else {
+        [CCVPrefs() setDouble:sl.value forKey:key];
+    }
     [CCVPrefs() synchronize];
-    CCVLog(@"np-settings: %@ -> %.1f", key, sl.value);
+    CCVLog(@"np-settings: %@ -> %ld", key, (long)v);
     CCVPostDarwin(CCVDarwinSettingsChanged);
+    if (sl.tag >= 7) CCVPostSizeChange(); // CCSupport 重新读取 dynamic size，控制中心即时改尺寸
 }
 
 // v0.1.75: 颜色名（支持 #RRGGBB / #RRGGBBAA，8 位带透明度）

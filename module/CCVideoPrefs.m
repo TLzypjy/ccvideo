@@ -17,6 +17,8 @@ NSString * const CCVKeyDisplayMode = @"DisplayMode";
 NSString * const CCVKeyMaxModules = @"MaxModules";
 NSString * const CCVKeyPlayMode = @"PlayMode";
 NSString * const CCVKeySelectedList = @"SelectedList";
+NSString * const CCVKeyNPSizeW = @"NPSizeW";
+NSString * const CCVKeyNPSizeH = @"NPSizeH";
 
 NSString * const CCVDarwinSettingsChanged = @"com.wuba.ccvideo/SettingsChanged";
 NSString * const CCVDarwinReloadSizes = @"com.opa334.ccsupport/ReloadSizes";

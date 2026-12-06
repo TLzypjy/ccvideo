@@ -9,7 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refreshConfig;
 @end
 
-// CCSupport 模块本体，固定在 4x2（控制中心里手动添加“播放控制(自绘)”）。
+// CCSupport 模块本体，尺寸 1~4 格可调、默认 4x2（控制中心里手动添加“播放控制(自绘)”）。
 @interface CCVideoNPModule : NSObject <CCUIContentModule>
 @end
 

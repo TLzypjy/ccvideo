@@ -1,4 +1,5 @@
 #import "CCVideoNPModule.h"
+#import "CCVideoPrefs.h"
 
 @implementation CCVideoNPModule {
     CCVideoNPContentView *_contentVC;
@@ -19,12 +20,18 @@
     return nil;
 }
 
-// 不用 CCSGetModuleSizeAtRuntime：播放控制是固定 4x2，避免动态尺寸带来的额外布局开销。
+// v0.2.1：模块大小可调（X/Y 各 1~4 格），横竖屏共用一组偏好；默认仍是 4x2。
 - (CCUILayoutSize)moduleSizeForOrientation:(int)orientation {
     (void)orientation;
+    NSInteger w = [CCVPrefs() integerForKey:CCVKeyNPSizeW];
+    NSInteger h = [CCVPrefs() integerForKey:CCVKeyNPSizeH];
+    if (w <= 0) w = 4;
+    if (h <= 0) h = 2;
+    w = MIN(MAX(w, (NSInteger)1), (NSInteger)4);
+    h = MIN(MAX(h, (NSInteger)1), (NSInteger)4);
     CCUILayoutSize size;
-    size.width = 4;
-    size.height = 2;
+    size.width = (NSUInteger)w;
+    size.height = (NSUInteger)h;
     return size;
 }
 

@@ -162,6 +162,7 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
 
 @interface CCVideoNPContentView ()
 - (void)refreshConfig;
+- (void)updateLyrics;
 @end
 
 @implementation CCVideoNPContentView {
@@ -199,6 +200,7 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     NSTimeInterval _lastSaveAt;
 
     BOOL _cfgLyricOn;
+    BOOL _compactLyric; // 模块太矮时只显示当前一句歌词
     double _cfgLyricSize;
     double _cfgLyricY;
     double _cfgTimeW;
@@ -338,6 +340,7 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     [self.view setNeedsLayout];
 }
 
+// v0.2.1：模块尺寸 1~4 格可调，布局按实际 bounds 自适应（不写死 4x2）。
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat w = CGRectGetWidth(self.view.bounds), h = CGRectGetHeight(self.view.bounds);
@@ -346,27 +349,54 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     _blur.frame = self.view.bounds;
     if (_videoLayer) _videoLayer.frame = _videoContainer.bounds;
 
-    CGFloat inset = 8;
-    _titleLabel.frame = CGRectMake(inset, 4, w - 2 * inset, 16);
+    CGFloat inset = MIN(8, w * 0.06);
+    // 标题：小模块按比例缩小，避免挤占歌词区
+    CGFloat titleH = MIN(16, MAX(10, h * 0.18));
+    _titleLabel.font = [UIFont boldSystemFontOfSize:MAX(9, titleH - 2)];
+    _titleLabel.frame = CGRectMake(inset, 2, w - 2 * inset, titleH);
 
-    CGFloat lyricTop = 22 + _cfgLyricY;
-    CGFloat lyricH = MAX(28, h * 0.32);
-    _lyricLabel.frame = CGRectMake(inset, lyricTop, w - 2 * inset, lyricH);
+    // 按钮固定在底部，宽度按模块宽收缩
+    CGFloat btnH = MIN(26, MAX(16, h * 0.24));
+    CGFloat btnW = MIN(28, (w - 2 * inset) / 3);
+    CGFloat gap = MIN(4, btnW * 0.15);
+    CGFloat cx = w / 2;
+    _prevButton.frame = CGRectMake(cx - 1.5 * btnW - gap, h - btnH - 2, btnW, btnH);
+    _playButton.frame = CGRectMake(cx - 0.5 * btnW, h - btnH - 2, btnW, btnH);
+    _nextButton.frame = CGRectMake(cx + 0.5 * btnW + gap, h - btnH - 2, btnW, btnH);
 
-    CGFloat barW = MIN(MAX(20, _cfgTimeW), w - 2 * inset);
+    // 时间数字：模块太矮时隐藏，给进度条/歌词让位
+    BOOL showTimes = h >= 68;
+    _elapsedLabel.hidden = !showTimes;
+    _remainingLabel.hidden = !showTimes;
     CGFloat barH = MIN(MAX(1, _cfgTimeH), 10);
-    CGFloat barY = MAX(lyricTop + lyricH, h - 40);
+    CGFloat reserve = btnH + 2 + (showTimes ? 15 : 0);
+    CGFloat barY = MAX(titleH + 4, h - reserve - barH - 2);
+    CGFloat barW = MIN(MAX(20, _cfgTimeW), w - 2 * inset);
     _trackView.frame = CGRectMake((w - barW) / 2, barY, barW, barH);
     _fillView.frame = CGRectMake(0, 0, barW, barH);
     _thumbView.frame = CGRectMake((w - barW) / 2 - 2, barY - 1, 4, barH + 2);
     _progressHit.frame = CGRectMake(inset, barY - 9, w - 2 * inset, barH + 18);
+    if (showTimes) {
+        _elapsedLabel.font = [UIFont systemFontOfSize:9];
+        _remainingLabel.font = [UIFont systemFontOfSize:9];
+        _elapsedLabel.frame = CGRectMake(inset, barY + barH + 2, 42, 13);
+        _remainingLabel.frame = CGRectMake(w - inset - 42, barY + barH + 2, 42, 13);
+    }
 
-    _elapsedLabel.frame = CGRectMake(inset, barY + barH + 2, 42, 13);
-    _remainingLabel.frame = CGRectMake(w - inset - 42, barY + barH + 2, 42, 13);
-
-    _prevButton.frame = CGRectMake(w / 2 - 46, h - 26, 28, 24);
-    _playButton.frame = CGRectMake(w / 2 - 14, h - 28, 28, 26);
-    _nextButton.frame = CGRectMake(w / 2 + 18, h - 26, 28, 24);
+    // 歌词区：标题底到进度条顶；三行放不下时退化为单行（只显示当前句）
+    CGFloat lyricTop = MIN(MAX(titleH + 4 + _cfgLyricY, titleH + 2), barY - 12);
+    CGFloat availH = barY - 4 - lyricTop;
+    CGFloat lineH = _cfgLyricSize + 4;
+    _compactLyric = (availH < 3 * lineH);
+    if (_compactLyric) {
+        CGFloat oneH = MIN(MAX(lineH, 14), availH);
+        _lyricLabel.frame = CGRectMake(inset, lyricTop + (availH - oneH) / 2, w - 2 * inset, oneH);
+    } else {
+        _lyricLabel.frame = CGRectMake(inset, lyricTop, w - 2 * inset, availH);
+    }
+    _lyricLabel.numberOfLines = _compactLyric ? 1 : 3;
+    _lyricLabel.hidden = (availH < 12);
+    [self updateLyrics]; // 行数变化时立刻重排富文本
 }
 
 #pragma mark - 媒体状态
@@ -519,16 +549,23 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     NSDictionary *dHi = @{NSFontAttributeName: hiFont,
                           NSForegroundColorAttributeName: hi,
                           NSParagraphStyleAttributeName: ps};
-    NSString *prev = idx > 0 ? lines[idx - 1][1] : @"";
     NSString *cur = lines[idx][1];
-    NSString *next = idx + 1 < (NSInteger)lines.count ? lines[idx + 1][1] : @"";
     NSMutableAttributedString *as = [[NSMutableAttributedString alloc] init];
-    [as appendAttributedString:[[NSAttributedString alloc]
-        initWithString:[prev stringByAppendingString:@"\n"] attributes:dDim]];
-    [as appendAttributedString:[[NSAttributedString alloc]
-        initWithString:[cur stringByAppendingString:@"\n"] attributes:dHi]];
-    [as appendAttributedString:[[NSAttributedString alloc]
-        initWithString:next attributes:dDim]];
+    if (_compactLyric) {
+        // 小模块只有一行位置：只显示当前句（金黄高亮），不再强塞三行被裁掉
+        [as appendAttributedString:[[NSAttributedString alloc] initWithString:cur attributes:dHi]];
+        if (_lyricLabel.numberOfLines != 1) _lyricLabel.numberOfLines = 1;
+    } else {
+        NSString *prev = idx > 0 ? lines[idx - 1][1] : @"";
+        NSString *next = idx + 1 < (NSInteger)lines.count ? lines[idx + 1][1] : @"";
+        [as appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[prev stringByAppendingString:@"\n"] attributes:dDim]];
+        [as appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[cur stringByAppendingString:@"\n"] attributes:dHi]];
+        [as appendAttributedString:[[NSAttributedString alloc]
+            initWithString:next attributes:dDim]];
+        if (_lyricLabel.numberOfLines != 3) _lyricLabel.numberOfLines = 3;
+    }
 
     if (![_lyricLabel.attributedText isEqualToAttributedString:as]) {
         BOOL lineChanged = (_lastLyricIdx != -999 && _lastLyricIdx != idx);

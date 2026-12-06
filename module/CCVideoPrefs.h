@@ -21,6 +21,8 @@ FOUNDATION_EXPORT NSString * const CCVKeyDisplayMode;   // 显示模式 0=裁切
 FOUNDATION_EXPORT NSString * const CCVKeyMaxModules;    // 已创建模块数（1~8）
 FOUNDATION_EXPORT NSString * const CCVKeyPlayMode;      // 播放模式（每模块）0=固定 1=随机 2=顺序
 FOUNDATION_EXPORT NSString * const CCVKeySelectedList;  // 多素材选中列表（每模块，NSArray<NSString*>）
+FOUNDATION_EXPORT NSString * const CCVKeyNPSizeW;       // 自绘播放控制模块宽度（1~4 格，默认 4）
+FOUNDATION_EXPORT NSString * const CCVKeyNPSizeH;       // 自绘播放控制模块高度（1~4 格，默认 2）
 
 // Darwin 通知
 FOUNDATION_EXPORT NSString * const CCVDarwinSettingsChanged;                  // 本插件：设置变更
