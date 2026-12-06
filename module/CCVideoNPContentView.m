@@ -293,9 +293,9 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
                                     (__bridge CFStringRef)CCVDarwinSettingsChanged,
                                     NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    _uiTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tickUI) repeats:YES];
+    _uiTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tickUI) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_uiTimer forMode:UITrackingRunLoopMode];
-    _mediaTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollMedia) repeats:YES];
+    _mediaTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollMedia) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_mediaTimer forMode:UITrackingRunLoopMode];
 
     [self loadVideoBackground];
