@@ -75,7 +75,6 @@ static NSString *gNPAutoTitle = nil;      // 当前采集对应的歌名（切�
 static NSString *gNPAutoArtist = nil;     // 上一个 artist 文本（歌词行）
 static double  gNPAutoArtistTime = 0;     // 该行开始时刻（播放进度秒）
 static NSInteger gNPAutoChanges = 0;      // 同歌内 artist 变化次数（>=2 判定滚动歌词）
-static NSTimeInterval gNPAutoLastChangeAt = 0; // 上次变化墙上时刻（防抖）
 static NSMutableArray *gNPAutoLines = nil; // @[ @[秒, 文本], ... ] 已采集的歌词行
 
 static NSString *npKey(NSString *base) { return CCVKeyForModule(base, NP_MODULE_INDEX); }
