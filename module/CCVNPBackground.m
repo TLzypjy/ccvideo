@@ -35,6 +35,7 @@ static const char kNPLayerAddedKey;
 static const char kNPLayerObjKey;
 static const char kNPTapKey;
 static const char kNPLyricKey;
+static const char kNPLyricLastIdxKey; // v0.1.85: 上次歌词行索引，仅行切换时触发向上滚动动画
 
 // ---------- v0.1.56 控件显隐/布局/歌词（配置缓存，轮询定时器每秒刷新） ----------
 // 控件索引：0 歌名 / 1 播放键 / 2 进度 / 3 音量 / 4 封面 / 5 输出设备(AirPlay)按钮
@@ -77,6 +78,9 @@ static double  gNPAutoArtistTime = 0;     // 该行开始时刻（播放进度�
 static NSInteger gNPAutoChanges = 0;      // 同歌内 artist 变化次数（>=2 判定滚动歌词）
 static NSMutableArray *gNPAutoLines = nil; // @[ @[秒, 文本], ... ] 已采集的歌词行
 static NSInteger gNPHiddenSysLyric = 0;   // v0.1.82: 已隐藏的系统原生歌词行数（诊断用）
+// v0.1.85: 缓存已识别的系统原生歌词 label（weak），layout hook 里 O(1) 持续压制，
+// 解决切歌/重建时系统把 hidden 改回 NO 导致那行歌词闪现的问题。
+static NSHashTable *gNPSysLyricLabels = nil;
 
 static NSString *npKey(NSString *base) { return CCVKeyForModule(base, NP_MODULE_INDEX); }
 
@@ -431,6 +435,7 @@ static void npPollOnce(void);
 static void npUpdateLyricsText(void);
 static void npFeedAutoLyric(NSString *title, NSString *artist, double elapsed); // v0.1.81
 static void npHideSystemLyricLine(UIView *v, int depth); // v0.1.83
+static void npSuppressSysLyricLabels(void); // v0.1.85
 static void npApplyAll(void);
 static void npApplyControls(UIView *npView); // v0.1.60: 轮询里提前引用
 
@@ -707,7 +712,8 @@ static void npUpdateLyricsText(void) {
                 UIFont *normalFont = [UIFont systemFontOfSize:fs];
                 UIFont *hiFont = [UIFont boldSystemFontOfSize:fs + 1];
                 UIColor *dim = [UIColor colorWithWhite:1.0 alpha:0.45];
-                UIColor *hi = [UIColor whiteColor];
+                // v0.1.85: 当前句用金黄色高亮（与上下灰句区分更明显）
+                UIColor *hi = [UIColor colorWithRed:1.0 green:0.84 blue:0.20 alpha:1.0];
                 NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
                 ps.alignment = NSTextAlignmentCenter;
                 ps.lineSpacing = 4;
@@ -747,10 +753,30 @@ static void npUpdateLyricsText(void) {
             // v0.1.84: 双保险——每次渲染强制恢复可见。隐藏系统行的递归扫描即使误伤了
             // 本 label（异步回调与轮询存在时序竞争），下一轮渲染也会立刻救回来。
             if (lb.hidden) lb.hidden = NO;
-            if (attr) {
-                if (![lb.attributedText isEqualToAttributedString:attr]) lb.attributedText = attr;
+            if (attr && curIdx >= 0) {
+                NSNumber *last = objc_getAssociatedObject(lb, &kNPLyricLastIdxKey);
+                NSInteger lastIdx = last ? [last integerValue] : -999;
+                // v0.1.85: 仅当"当前句行号真的变了"才做向上滚动动画。
+                // 每秒轮询时 attr 文本相同（isEqualToAttributedString 为 YES）不重设，
+                // 避免无谓动画造成闪烁。push from bottom = 新句从底部推入，整块上移。
+                BOOL lineChanged = (lastIdx != -999 && lastIdx != curIdx);
+                if (![lb.attributedText isEqualToAttributedString:attr]) {
+                    if (lineChanged) {
+                        CATransition *tr = [CATransition animation];
+                        tr.type = kCATransitionPush;
+                        tr.subtype = kCATransitionFromBottom;
+                        tr.duration = 0.28;
+                        tr.timingFunction = [CAMediaTimingFunction
+                            functionWithName:kCAMediaTimingFunctionEaseOut];
+                        [lb.layer addAnimation:tr forKey:@"npLyricScroll"];
+                    }
+                    lb.attributedText = attr;
+                }
+                objc_setAssociatedObject(lb, &kNPLyricLastIdxKey,
+                                         @(curIdx), OBJC_ASSOCIATION_RETAIN);
             } else if (lb.text.length || lb.attributedText.length) {
                 lb.text = @"";
+                objc_setAssociatedObject(lb, &kNPLyricLastIdxKey, nil, OBJC_ASSOCIATION_RETAIN);
             }
         }
     } @catch (NSException *e) {}
@@ -774,6 +800,24 @@ static UIColor *npColorFromHex(NSString *hex) {
 static NSTimeInterval gNPLastTimeDiag = 0; // v0.1.78: 时间条诊断日志节流
 static int gNPTimeLayoutCount = 0;         // v0.1.78: 时间控件 layout hook 触发次数
 
+// v0.1.85: 恢复时间条两端的时间数字 label（如 "0:35"）。
+// 系统在 layout / 播放状态切换时会把这些 label 的 alpha 重设为 0，导致"两边时间有时消失"。
+// 只认"文本含冒号"的 label（时间格式），且只在 alpha<0.5 时恢复，不动其它视图的状态语义。
+static void npRestoreTimeLabels(UIView *v, int depth) {
+    if (!v || depth > 4) return;
+    for (UIView *sub in [v subviews]) {
+        @try {
+            if ([sub isKindOfClass:[UILabel class]] && sub.alpha < 0.5) {
+                NSString *t = ((UILabel *)sub).text;
+                if (t.length && [t rangeOfString:@":"].location != NSNotFound) {
+                    sub.alpha = 1.0;
+                }
+            }
+        } @catch (NSException *e) {}
+        npRestoreTimeLabels(sub, depth + 1);
+    }
+}
+
 // v0.1.74: 时间进度条样式——设置 MRUSlider 尺寸 + 内部轨道/填充颜色。
 // v0.1.80: 日志实证 transform 缩放被 MRUSlider 的 Auto Layout 反向抵消——
 //   系统把 bounds 改成"目标尺寸/scale"，bounds*scale 恒等于约 107x7，
@@ -781,6 +825,8 @@ static int gNPTimeLayoutCount = 0;         // v0.1.78: 时间控件 layout hook 
 // MRUSlider 结构（探测实测）：3 个 UIView 子层（轨底/填充/滑块），宽度随进度变化。
 static void npApplyTimeStyle(UIView *timeView) {
     @try {
+        // v0.1.85: 先恢复两端时间数字（系统 layout 会重设其 alpha）
+        npRestoreTimeLabels(timeView, 0);
         for (UIView *sub in [timeView subviews]) {
             if (![NSStringFromClass([sub class]) containsString:@"MRUSlider"]) continue;
             // v0.1.80 诊断（10s 节流）：记录 hook 是否真把 frame 写成目标值
@@ -938,13 +984,29 @@ static void npHideSystemLyricLine(UIView *v, int depth) {
                 [sub respondsToSelector:@selector(text)]) {
                 NSString *txt = [(NSString *)[(id)sub text] stringByTrimmingCharactersInSet:
                                  [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                if ([txt isEqualToString:gNPArtist] && !sub.hidden) {
-                    sub.hidden = YES;
-                    gNPHiddenSysLyric++;
+                // v0.1.85: 只隐藏单行 label（系统副标题就是单行），避免误伤多行容器。
+                if ([txt isEqualToString:gNPArtist] &&
+                    (![sub isKindOfClass:[UILabel class]] || ((UILabel *)sub).numberOfLines <= 1)) {
+                    if (!gNPSysLyricLabels) gNPSysLyricLabels = [NSHashTable weakObjectsHashTable];
+                    [gNPSysLyricLabels addObject:sub]; // 缓存引用，layout hook 里持续压制
+                    if (!sub.hidden) {
+                        sub.hidden = YES;
+                        gNPHiddenSysLyric++;
+                    }
                 }
             }
         } @catch (NSException *e) {}
         npHideSystemLyricLine(sub, depth + 1);
+    }
+}
+
+// v0.1.85: 快速压制已缓存的系统歌词行（O(k)，k=已识别行数，不递归整棵树）。
+// 在 layout hook 里调用：切歌/重建后系统常把 hidden 改回 NO，靠这里每帧压回去，
+// 消除"系统那行歌词一闪一闪"。
+static void npSuppressSysLyricLabels(void) {
+    if (!gNPSysLyricLabels || !cfgLyricOn) return;
+    for (UIView *lb in gNPSysLyricLabels) {
+        if (!lb.hidden) lb.hidden = YES;
     }
 }
 
@@ -1202,6 +1264,7 @@ static void np_layoutSubviewsIMP(id self, SEL _cmd) {
         [gNPViews addObject:self];
         npEnsureLyricLabel((UIView *)self);
         npApplyControls(self);
+        npSuppressSysLyricLabels(); // v0.1.85: layout 后立刻压制系统歌词行，消除闪现
     } @catch (NSException *e) {}
 }
 
