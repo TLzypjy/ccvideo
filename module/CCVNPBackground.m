@@ -69,6 +69,15 @@ static void (*npMRGetInfo)(dispatch_queue_t, void (^)(CFDictionaryRef)) = NULL;
 static NSString *gNPLyricPath = nil;
 static NSArray *gNPLyricLines = nil; // @[ @[秒, 文本], ... ] 按时间升序
 
+// v0.1.81: 自动识别歌词——部分音乐 App 把滚动歌词实时写进 MediaRemote 的 artist 字段
+// （title 固定为歌名，artist 每 2~3 秒变成当前歌词行）。同一首歌内 artist 连续变化即判定为歌词流。
+static NSString *gNPAutoTitle = nil;      // 当前采集对应的歌名（切歌时清空）
+static NSString *gNPAutoArtist = nil;     // 上一个 artist 文本（歌词行）
+static double  gNPAutoArtistTime = 0;     // 该行开始时刻（播放进度秒）
+static NSInteger gNPAutoChanges = 0;      // 同歌内 artist 变化次数（>=2 判定滚动歌词）
+static NSTimeInterval gNPAutoLastChangeAt = 0; // 上次变化墙上时刻（防抖）
+static NSMutableArray *gNPAutoLines = nil; // @[ @[秒, 文本], ... ] 已采集的歌词行
+
 static NSString *npKey(NSString *base) { return CCVKeyForModule(base, NP_MODULE_INDEX); }
 
 // 断点：与内容 VC 同键（索引 9）
@@ -420,6 +429,7 @@ static void npWatchdog(void) {
 // 单次轮询：播放状态 + 正在播信息（标题/歌手/进度/速率）
 static void npPollOnce(void);
 static void npUpdateLyricsText(void);
+static void npFeedAutoLyric(NSString *title, NSString *artist, double elapsed); // v0.1.81
 static void npApplyAll(void);
 static void npApplyControls(UIView *npView); // v0.1.60: 轮询里提前引用
 
@@ -445,6 +455,8 @@ static void npPollOnce(void) {
                             gNPElapsed = elapsed;
                             gNPElapsedAt = [NSDate date].timeIntervalSince1970;
                             gNPRate = rate;
+                            // v0.1.81: 自动采集滚动歌词（artist 字段每 2~3 秒换一句）
+                            npFeedAutoLyric(gNPTitle, gNPArtist, elapsed);
                             if (stateChanged || metaChanged) {
                                 npApplyAll();
                                 CCVLog(@"np-bg: 媒体状态%@ %@-%@", playing ? @"播放中" : @"停止", gNPArtist, gNPTitle);
@@ -483,6 +495,62 @@ static void npStopPoll(void) {
 }
 
 // ---------- 歌词 ----------
+
+static void npSaveAutoLyrics(void); // v0.1.81 前向声明
+// v0.1.81: 自动采集滚动歌词——部分音乐 App 把当前歌词行写进 MediaRemote 的 artist 字段，
+// title 固定为歌名。同歌内 artist 连续变化 >=2 次即判定为歌词流，按播放进度记录成带时间戳的行。
+static void npFeedAutoLyric(NSString *title, NSString *artist, double elapsed) {
+    @try {
+        if (!title.length) return;
+        NSString *a = artist ?: @"";
+        if (![title isEqualToString:gNPAutoTitle]) {
+            // 切歌：重置采集状态
+            gNPAutoTitle = [title copy];
+            gNPAutoArtist = [a copy];
+            gNPAutoArtistTime = elapsed;
+            gNPAutoChanges = 0;
+            gNPAutoLines = [NSMutableArray array];
+            return;
+        }
+        if ([a isEqualToString:gNPAutoArtist]) return; // 没变（普通歌手名是稳定的）
+        // artist 变化：上一条是刚播完的歌词，用它的起始时间入队
+        gNPAutoChanges++;
+        if (gNPAutoArtist.length) {
+            [gNPAutoLines addObject:@[@(gNPAutoArtistTime), gNPAutoArtist]];
+            while (gNPAutoLines.count > 500) [gNPAutoLines removeObjectAtIndex:0];
+        }
+        gNPAutoArtist = [a copy];
+        gNPAutoArtistTime = elapsed;
+        if (gNPAutoChanges >= 2) npSaveAutoLyrics(); // 确认歌词流后每次变化落盘，下次播放直接命中
+    } @catch (NSException *e) {}
+}
+
+// v0.1.81: 把采集到的歌词存成 lrc，下次同一首歌可直接命中，字号/位置滑条也有内容可调
+static void npSaveAutoLyrics(void) {
+    @try {
+        if (gNPAutoChanges < 2 || !gNPAutoTitle.length || !gNPAutoLines.count) return;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm createDirectoryAtPath:CCVLyricsDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *name = gNPAutoTitle;
+        NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|\n\r"];
+        name = [[name componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
+        if (name.length > 80) name = [name substringToIndex:80];
+        NSString *path = [CCVLyricsDir stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"lrc"]];
+        NSMutableString *lrc = [NSMutableString stringWithFormat:@"[ti:%@]\n", gNPAutoTitle];
+        for (NSArray *pair in gNPAutoLines) {
+            double t = [pair[0] doubleValue];
+            int mm = (int)(t / 60);
+            double ss = t - mm * 60;
+            [lrc appendFormat:@"[%02d:%05.2f]%@\n", mm, ss, pair[1]];
+        }
+        double t = gNPAutoArtistTime;
+        int mm = (int)(t / 60);
+        double ss = t - mm * 60;
+        [lrc appendFormat:@"[%02d:%05.2f]%@\n", mm, ss, gNPAutoArtist ?: @""];
+        [lrc writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } @catch (NSException *e) {}
+}
+
 static NSString *npNorm(NSString *s) {
     return [[s.lowercaseString componentsSeparatedByCharactersInSet:
              [NSCharacterSet whitespaceCharacterSet]] componentsJoinedByString:@""];
@@ -602,10 +670,21 @@ static void npUpdateLyricsText(void) {
         NSUInteger lineCount = 0;
         NSInteger curIdx = -1;
         if (cfgLyricOn && gNPPlaying && gNPTitle.length) {
-            NSArray *lines = npParseLyrics(npFindLyricsPath());
+            NSArray *lines = nil;
+            // v0.1.81: 优先用自动采集的滚动歌词（artist 字段），不需要用户导入 lrc。
+            // 采集行已经在 npFeedAutoLyric 里按时间入队；把当前行补进末尾组成完整列表。
+            if (gNPAutoLines.count) {
+                NSMutableArray *live = [NSMutableArray arrayWithArray:gNPAutoLines];
+                [live addObject:@[@(gNPAutoArtistTime), gNPAutoArtist ?: @""]];
+                lines = live;
+            } else {
+                lines = npParseLyrics(npFindLyricsPath()); // 兜底：用户手动导入的 lrc
+            }
             lineCount = lines.count;
             curIdx = lines.count ? npLyricIndexAt(lines, npCurrentElapsed()) : -1;
             NSInteger idx = curIdx;
+            // v0.1.81: 采集模式下最新行即当前行，确保高亮跟得上（播放进度可能略滞后于检测时刻）
+            if (gNPAutoLines.count && idx < (NSInteger)lines.count - 1) idx = (NSInteger)lines.count - 1;
             if (idx >= 0) {
                 CGFloat fs = (CGFloat)cfgLyricSize;
                 UIFont *normalFont = [UIFont systemFontOfSize:fs];
@@ -639,9 +718,10 @@ static void npUpdateLyricsText(void) {
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         if (now - lastLyricState > 10) {
             lastLyricState = now;
-            CCVLog(@"np-bg: 歌词状态 on=%d playing=%d title=%@ lines=%lu idx=%ld size=%.1f y=%.1f t=%.1f",
+            CCVLog(@"np-bg: 歌词状态 on=%d playing=%d title=%@ lines=%lu idx=%ld size=%.1f y=%.1f t=%.1f 自动采集=%lu行/变化%ld次 当前=%@",
                    cfgLyricOn, gNPPlaying, gNPTitle, (unsigned long)lineCount,
-                   (long)curIdx, cfgLyricSize, cfgLyricY, npCurrentElapsed());
+                   (long)curIdx, cfgLyricSize, cfgLyricY, npCurrentElapsed(),
+                   (unsigned long)gNPAutoLines.count, (long)gNPAutoChanges, gNPAutoArtist ?: @"");
         }
         for (UIView *v in gNPViews) {
             UILabel *lb = objc_getAssociatedObject(v, &kNPLyricKey);

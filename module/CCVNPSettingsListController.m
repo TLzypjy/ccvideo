@@ -759,7 +759,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         // 歌词显示
         PSSpecifier *gLy = [PSSpecifier preferenceSpecifierNamed:@"歌词显示"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gLy setProperty:@"在视频背景底部逐行显示当前播放歌曲的歌词（.lrc 格式）。歌词文件名需包含歌名，可含歌手，如\"歌名 - 歌手.lrc\"。" forKey:@"footerText"];
+        [gLy setProperty:@"在视频背景底部逐行显示当前播放歌曲的歌词，三行滚动高亮。默认自动识别：若音乐 App 在系统播放信息里推送歌词，会自动抓取并缓存，无需导入。若 App 不推送，才需要手动导入 .lrc（文件名含歌名，如\"歌名 - 歌手.lrc\"）。" forKey:@"footerText"];
         [specs addObject:gLy];
         PSSpecifier *ly = [PSSpecifier preferenceSpecifierNamed:@"开启歌词"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
