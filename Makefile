@@ -23,4 +23,13 @@ after-stage::
 		    "$$CCBIN/Info.plist" > "$$d/Info.plist" || exit 1; \
 		cp "$$CCBIN/CCVideo" "$$d/CCVideo" || exit 1; \
 	done; \
+	NP="$(THEOS_STAGING_DIR)/Library/ControlCenter/Bundles/CCVideoNP.bundle"; \
+	mkdir -p "$$NP"; \
+	sed -e "s|<string>com\.wuba\.ccvideo</string>|<string>com.wuba.ccvideo.np</string>|" \
+	    -e "s|<string>CCVideo</string>|<string>CCVideoNP</string>|" \
+	    -e "s|<string>视频模块1</string>|<string>播放控制(自绘)</string>|" \
+	    -e "s|<string>CCVideoModule</string>|<string>CCVideoNPModule</string>|" \
+	    -e "s|<string>CCVideoSettingsListController</string>|<string>CCVNPSettingsListController</string>|" \
+	    "$$CCBIN/Info.plist" > "$$NP/Info.plist" || exit 1; \
+	cp "$$CCBIN/CCVideo" "$$NP/CCVideoNP" || exit 1; \
 	chmod 0777 "$(THEOS_STAGING_DIR)/Library/ControlCenter/Bundles"$(ECHO_END)

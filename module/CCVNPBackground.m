@@ -16,8 +16,12 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import "CCVideoPrefs.h"
+#import "CCVideoNPBridge.h"
 
 #define NP_MODULE_INDEX 9 // 模块只有 1~8，9 不冲突（素材库 nowPlaying 同款）
+
+// v0.2.0：自绘播放控制模块挂窗时，旧 MRU hook 完全让位，避免两套背景/两套轮询打架。
+BOOL CCVSelfDrawnNPActive = NO;
 
 static AVQueuePlayer *gNPPlayer = nil;
 static AVPlayerLooper *gNPLooper = nil;
@@ -25,6 +29,14 @@ static NSHashTable *gNPViews = nil; // 已铺层的 MRUNowPlayingView（weak，�
 static NSHashTable *gNPStripViews = nil; // 紧凑条 MRUNowPlayingCellContentView（只做控件显隐）
 static NSArray<NSString *> *gNPPlayNames = nil;
 static BOOL gNPWantsPlaying = NO;  // 任一实例挂窗=YES，全部离窗=NO
+
+void CCVNPSetSelfDrawnActive(BOOL active) {
+    CCVSelfDrawnNPActive = active;
+    if (active && gNPPlayer) {
+        [gNPPlayer pause];
+        gNPWantsPlaying = NO;
+    }
+}
 static id gNPItemEndObserver = nil;
 static id gNPFailObserver = nil;
 static id gNPInterruptionObserver = nil;
@@ -190,6 +202,7 @@ static void npPauseAndSave(void) {
 
 // 多素材：播完手动接下一条（AVQueuePlayer 队列前进实测不可靠，与内容 VC 同方案）
 static void npRebuildQueue(BOOL play) {
+    if (CCVSelfDrawnNPActive) return; // v0.2.0: 自绘模块接管，旧背景停播
     NSInteger mode = CCVPlayModeForModule(NP_MODULE_INDEX);
     NSArray<NSString *> *names = npCurrentVideoNames();
 
@@ -440,6 +453,7 @@ static void npApplyAll(void);
 static void npApplyControls(UIView *npView); // v0.1.60: 轮询里提前引用
 
 static void npPollOnce(void) {
+    if (CCVSelfDrawnNPActive) return; // v0.2.0: 自绘模块自己轮询，旧 hook 不干活
     @try {
         npLoadMediaRemote();
         if (npMRGetPlaying) {

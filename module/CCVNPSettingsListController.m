@@ -705,7 +705,7 @@ static UITableView *CCVNPGenericFindTableView(UIView *root) {
         // 素材库入口（与模块 1~8 共用同一份素材）
         PSSpecifier *gLib = [PSSpecifier preferenceSpecifierNamed:@"素材库"
                 target:self set:nil get:nil detail:nil cell:PSGroupCell edit:nil];
-        [gLib setProperty:@"播放控制的背景视频与视频模块 1~8 共用同一份素材，只存一份。进入后可导入/删除视频，并在导航栏选择播放模式（固定/随机/顺序）。" forKey:@"footerText"];
+        [gLib setProperty:@"v0.2.0 起播放控制改为完全自绘：请在控制中心编辑页添加「播放控制(自绘)」模块，旧的「正在播放」模块会被自动让位。自绘模块不使用系统 MRU 控件，歌词/进度不再被系统布局反复改回去。背景视频与视频模块 1~8 共用同一份素材，只存一份。" forKey:@"footerText"];
         [specs addObject:gLib];
         PSSpecifier *lib = [PSSpecifier preferenceSpecifierNamed:@"素材库"
                 target:self set:nil get:nil detail:nil cell:PSLinkCell edit:nil];
