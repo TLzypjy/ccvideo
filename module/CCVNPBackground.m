@@ -430,6 +430,7 @@ static void npWatchdog(void) {
 static void npPollOnce(void);
 static void npUpdateLyricsText(void);
 static void npFeedAutoLyric(NSString *title, NSString *artist, double elapsed); // v0.1.81
+static void npHideSystemLyricLine(UIView *v, int depth); // v0.1.83
 static void npApplyAll(void);
 static void npApplyControls(UIView *npView); // v0.1.60: 轮询里提前引用
 
@@ -475,6 +476,8 @@ static void npPollOnce(void) {
         // 且系统可能在布局时把 hidden 改回去
         for (UIView *v in gNPViews) npApplyControls(v);
         for (UIView *v in gNPStripViews) npApplyControls(v);
+        // v0.1.83: 隐藏系统原生歌词行——每秒一次低频执行，避免 layout hook 里递归扫描导致滚动卡顿
+        if (cfgLyricOn) for (UIView *v in gNPViews) npHideSystemLyricLine(v, 0);
     } @catch (NSException *e) {}
 }
 
@@ -496,7 +499,7 @@ static void npStopPoll(void) {
 
 // ---------- 歌词 ----------
 
-static void npSaveAutoLyrics(void); // v0.1.81 前向声明
+static void npSaveAutoLyricsWith(NSString *title, NSArray *lines, NSString *artist, double artistTime); // v0.1.83 前向声明
 // v0.1.81: 自动采集滚动歌词——部分音乐 App 把当前歌词行写进 MediaRemote 的 artist 字段，
 // title 固定为歌名。同歌内 artist 连续变化 >=2 次即判定为歌词流，按播放进度记录成带时间戳的行。
 static void npFeedAutoLyric(NSString *title, NSString *artist, double elapsed) {
@@ -521,32 +524,45 @@ static void npFeedAutoLyric(NSString *title, NSString *artist, double elapsed) {
         }
         gNPAutoArtist = [a copy];
         gNPAutoArtistTime = elapsed;
-        if (gNPAutoChanges >= 2) npSaveAutoLyrics(); // 确认歌词流后每次变化落盘，下次播放直接命中
+        // v0.1.83: 写盘改后台异步+节流（原来每次变化在主线程同步写文件，歌词滚动时卡顿）
+        static NSTimeInterval lastSave = 0;
+        NSTimeInterval nowT = [NSDate date].timeIntervalSince1970;
+        if (gNPAutoChanges >= 2 && nowT - lastSave > 3.0) {
+            lastSave = nowT;
+            NSString *titleCopy = [gNPAutoTitle copy];
+            NSArray *linesCopy = [gNPAutoLines copy];
+            NSString *artistCopy = [gNPAutoArtist copy];
+            double timeCopy = gNPAutoArtistTime;
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                npSaveAutoLyricsWith(titleCopy, linesCopy, artistCopy, timeCopy);
+            });
+        }
     } @catch (NSException *e) {}
 }
 
 // v0.1.81: 把采集到的歌词存成 lrc，下次同一首歌可直接命中，字号/位置滑条也有内容可调
-static void npSaveAutoLyrics(void) {
+// v0.1.83: 改成接受快照参数，可在后台线程安全调用（不读全局可变状态，避免滚动卡顿）
+static void npSaveAutoLyricsWith(NSString *title, NSArray *lines, NSString *artist, double artistTime) {
     @try {
-        if (gNPAutoChanges < 2 || !gNPAutoTitle.length || !gNPAutoLines.count) return;
+        if (!title.length || !lines.count) return;
         NSFileManager *fm = [NSFileManager defaultManager];
         [fm createDirectoryAtPath:CCVLyricsDir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *name = gNPAutoTitle;
+        NSString *name = title;
         NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|\n\r"];
         name = [[name componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
         if (name.length > 80) name = [name substringToIndex:80];
         NSString *path = [CCVLyricsDir stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"lrc"]];
-        NSMutableString *lrc = [NSMutableString stringWithFormat:@"[ti:%@]\n", gNPAutoTitle];
-        for (NSArray *pair in gNPAutoLines) {
+        NSMutableString *lrc = [NSMutableString stringWithFormat:@"[ti:%@]\n", title];
+        for (NSArray *pair in lines) {
             double t = [pair[0] doubleValue];
             int mm = (int)(t / 60);
             double ss = t - mm * 60;
             [lrc appendFormat:@"[%02d:%05.2f]%@\n", mm, ss, pair[1]];
         }
-        double t = gNPAutoArtistTime;
+        double t = artistTime;
         int mm = (int)(t / 60);
         double ss = t - mm * 60;
-        [lrc appendFormat:@"[%02d:%05.2f]%@\n", mm, ss, gNPAutoArtist ?: @""];
+        [lrc appendFormat:@"[%02d:%05.2f]%@\n", mm, ss, artist ?: @""];
         [lrc writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
     } @catch (NSException *e) {}
 }
@@ -672,8 +688,9 @@ static void npUpdateLyricsText(void) {
         if (cfgLyricOn && gNPPlaying && gNPTitle.length) {
             NSArray *lines = nil;
             // v0.1.81: 优先用自动采集的滚动歌词（artist 字段），不需要用户导入 lrc。
-            // 采集行已经在 npFeedAutoLyric 里按时间入队；把当前行补进末尾组成完整列表。
-            if (gNPAutoLines.count) {
+            // v0.1.83: 第一句 artist 到来就立即显示（原来等 gNPAutoLines.count>0 要等 4~6 秒才出现，
+            // 这段时间系统副标题先显示，用户看到"先系统后滚动"）。当前行补进末尾组成完整列表。
+            if (gNPAutoArtist.length) {
                 NSMutableArray *live = [NSMutableArray arrayWithArray:gNPAutoLines];
                 [live addObject:@[@(gNPAutoArtistTime), gNPAutoArtist ?: @""]];
                 lines = live;
@@ -914,7 +931,7 @@ static void npHideSystemLyricLine(UIView *v, int depth) {
     for (UIView *sub in [v subviews]) {
         if (objc_getAssociatedObject(sub, &kNPLyricKey)) continue; // 跳过我们自己加的歌词 label
         @try {
-            if (gNPAutoLines.count && gNPArtist.length &&
+            if (gNPArtist.length &&
                 [sub respondsToSelector:@selector(text)]) {
                 NSString *txt = [(NSString *)[(id)sub text] stringByTrimmingCharactersInSet:
                                  [NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -944,8 +961,8 @@ static void npApplyControls(UIView *npView) {
         }
         // v0.1.60: 从父容器递归扫所有层级的输出设备按钮
         npScanRouteButtons(npView.superview ?: npView, 0);
-        // v0.1.82: 隐藏系统副标题里重复显示的那行歌词（我们已自行渲染）
-        npHideSystemLyricLine(npView, 0);
+        // v0.1.83: 隐藏系统歌词行移出此处——本函数在 layoutSubviews hook 里每次布局都触发，
+        // 控制中心滚动时每秒几十次，递归扫整棵树会卡。改到 npPollOnce 每秒一次低频执行。
         // 歌词标签位置随布局同步
         UILabel *lb = objc_getAssociatedObject(npView, &kNPLyricKey);
         if (lb) {
