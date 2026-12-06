@@ -733,11 +733,12 @@ static void npApplyTimeStyle(UIView *timeView) {
 }
 
 // ---------- 控件应用 ----------
-// v0.1.58: 跟播放显隐模式下，gNPToggleShow 由点击切换（点一下显示/再点隐藏）；
-// 未点击时按"是否在播音乐"自动显隐。始终显示模式下不受影响。
+// v0.1.79: 跟播放显隐模式下，"有歌"按媒体信息存在判断（gNPTitle），不再只看 gNPPlaying。
+// 否则点播放键把歌暂停 → gNPPlaying=NO → 控件全收起，连恢复播放的按钮都没了。
+// 暂停/切歌间隙标题还在 → 控件继续常显；真正没歌（无标题）才走点击临时显示。
 static BOOL npWantVisible(void) {
     if (cfgBehavior != 0) return YES;      // 始终显示模式
-    if (gNPPlaying) return YES;             // 有歌在播：控件一直显示
+    if (gNPTitle.length) return YES;        // 有歌（含暂停）：控件一直显示
     return gNPToggleShow;                   // 没歌：点击临时显示（3 秒后自动收起）
 }
 
@@ -871,7 +872,7 @@ static void npApplyAll(void) {
 static void npTapPeek(void) {
     @try {
         if (cfgBehavior != 0) return; // 始终显示模式下不需要切换
-        if (gNPPlaying) return;       // 有歌时控件本来常显，点击忽略
+        if (gNPTitle.length) return;  // v0.1.79: 有歌（含暂停）时控件常显，点击忽略
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         if (gNPToggleShow && now - gNPToggleShownAt < 0.4) return; // 双击防抖
         if (gNPToggleShow) {
@@ -896,13 +897,28 @@ static void npTapPeek(void) {
     } @catch (NSException *e) {}
 }
 
-@interface CCVNPTapHelper : NSObject
+@interface CCVNPTapHelper : NSObject <UIGestureRecognizerDelegate>
 @end
 @implementation CCVNPTapHelper
 + (instancetype)shared {
     static id s = nil;
     if (!s) s = [[self alloc] init];
     return s;
+}
+// v0.1.79: 点系统播放/切歌/进度等按钮时不触发 peek 切换，
+// 否则一次点击既执行系统按钮动作、又把控件显隐状态翻掉（表现为"点一下控件没了"）。
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr shouldReceiveTouch:(UITouch *)touch {
+    UIView *v = touch.view;
+    UIView *root = gr.view;
+    while (v && v != root) {
+        if ([v isKindOfClass:[UIControl class]]) return NO;
+        NSString *c = NSStringFromClass([v class]);
+        if ([c containsString:@"Button"] || [c containsString:@"Slider"] ||
+            [c containsString:@"TransportControls"] || [c containsString:@"TimeControls"] ||
+            [c containsString:@"VolumeControls"] || [c containsString:@"HeaderView"]) return NO;
+        v = v.superview;
+    }
+    return YES;
 }
 - (void)peekTapped:(UITapGestureRecognizer *)g {
     npTapPeek();
@@ -957,6 +973,7 @@ void CCVNPViewAttached(UIView *npView) {
             UITapGestureRecognizer *tg = [[UITapGestureRecognizer alloc] initWithTarget:[CCVNPTapHelper shared]
                                                                                 action:@selector(peekTapped:)];
             tg.cancelsTouchesInView = NO; // 不影响系统按钮/长按展开
+            tg.delegate = [CCVNPTapHelper shared]; // v0.1.79: 点系统按钮时跳过 peek
             [npView addGestureRecognizer:tg];
         }
         npEnsureLyricLabel(npView);
