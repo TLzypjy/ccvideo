@@ -548,8 +548,10 @@ static NSString *npFindLyricsPath(void) {
     }
     NSString *best = nil;
     int bestScore = 0;
+    NSUInteger lrcCount = 0;
     for (NSString *f in files) {
         if (![f.pathExtension.lowercaseString isEqualToString:@"lrc"]) continue;
+        lrcCount++;
         NSString *n = npNorm([f stringByDeletingPathExtension]); // 去掉 .lrc 再比
         int score = 0;
         for (NSString *c in cands) {
@@ -560,13 +562,19 @@ static NSString *npFindLyricsPath(void) {
         }
         if (score > bestScore) { bestScore = score; best = f; }
     }
-    if (bestScore == 0) {
-        static NSTimeInterval lastNoMatch = 0;
-        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-        if (now - lastNoMatch > 10) {
-            lastNoMatch = now;
-            CCVLog(@"np-bg: 歌词未匹配到文件 title=%@ artist=%@ 目录lrc数=%lu",
-                   gNPTitle, gNPArtist, (unsigned long)files.count);
+    // v0.1.78 诊断（10s 节流）：区分"目录里没 lrc 文件"和"有文件但匹配不上"
+    static NSTimeInterval lastLyricDiag = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - lastLyricDiag > 10) {
+        lastLyricDiag = now;
+        if (bestScore > 0) {
+            CCVLog(@"np-bg: 歌词已匹配 %@ score=%d 目录lrc数=%lu", best, bestScore, (unsigned long)lrcCount);
+        } else {
+            NSUInteger n = MIN((NSUInteger)5, cands.count);
+            NSArray *shown = [cands subarrayWithRange:NSMakeRange(0, n)];
+            CCVLog(@"np-bg: 歌词未匹配 title=%@ artist=%@ 目录=%@ 目录lrc数=%lu 候选=%@",
+                   gNPTitle, gNPArtist, CCVLyricsDir, (unsigned long)lrcCount,
+                   [shown componentsJoinedByString:@"|"]);
         }
     }
     return best ? [CCVLyricsDir stringByAppendingPathComponent:best] : nil;
@@ -591,9 +599,13 @@ static NSInteger npLyricIndexAt(NSArray *lines, double t) {
 static void npUpdateLyricsText(void) {
     @try {
         NSAttributedString *attr = nil;
+        NSUInteger lineCount = 0;
+        NSInteger curIdx = -1;
         if (cfgLyricOn && gNPPlaying && gNPTitle.length) {
             NSArray *lines = npParseLyrics(npFindLyricsPath());
-            NSInteger idx = lines.count ? npLyricIndexAt(lines, npCurrentElapsed()) : -1;
+            lineCount = lines.count;
+            curIdx = lines.count ? npLyricIndexAt(lines, npCurrentElapsed()) : -1;
+            NSInteger idx = curIdx;
             if (idx >= 0) {
                 CGFloat fs = (CGFloat)cfgLyricSize;
                 UIFont *normalFont = [UIFont systemFontOfSize:fs];
@@ -621,6 +633,15 @@ static void npUpdateLyricsText(void) {
                     initWithString:next attributes:dDim]];
                 attr = as;
             }
+        }
+        // v0.1.78 诊断（10s 节流）：开关/播放状态/行数/当前行，定位"歌词没效果"卡在哪一环
+        static NSTimeInterval lastLyricState = 0;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - lastLyricState > 10) {
+            lastLyricState = now;
+            CCVLog(@"np-bg: 歌词状态 on=%d playing=%d title=%@ lines=%lu idx=%ld size=%.1f y=%.1f t=%.1f",
+                   cfgLyricOn, gNPPlaying, gNPTitle, (unsigned long)lineCount,
+                   (long)curIdx, cfgLyricSize, cfgLyricY, npCurrentElapsed());
         }
         for (UIView *v in gNPViews) {
             UILabel *lb = objc_getAssociatedObject(v, &kNPLyricKey);
@@ -652,6 +673,8 @@ static UIColor *npColorFromHex(NSString *hex) {
 // v0.1.77: MRUSlider 原始尺寸缓存——系统布局会反复重设 frame，必须记下原始值做基准，
 // 否则基于被改过的 frame 再缩放会越滚越大 / 直接被覆盖（用户报"长度粗细调了不生效"）。
 static const char kNPTimeOrigSizeKey;
+static NSTimeInterval gNPLastTimeDiag = 0; // v0.1.78: 时间条诊断日志节流
+static int gNPTimeLayoutCount = 0;         // v0.1.78: 时间控件 layout hook 触发次数
 
 // v0.1.74: 时间进度条样式——缩放 MRUSlider + 内部轨道/填充颜色。
 // v0.1.77: 改用 transform 缩放（frame 会被 TimeControlsView 的系统布局覆盖，transform 不会）。
@@ -660,6 +683,16 @@ static void npApplyTimeStyle(UIView *timeView) {
     @try {
         for (UIView *sub in [timeView subviews]) {
             if (![NSStringFromClass([sub class]) containsString:@"MRUSlider"]) continue;
+            // v0.1.78 诊断（10s 节流）：父容器类名 + Slider 实际 bounds/scale + 偏好值，
+            // 用来判断"调了没效果"是偏好没读到、hook 没触发还是被系统布局覆盖。
+            NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+            if (now - gNPLastTimeDiag > 10) {
+                gNPLastTimeDiag = now;
+                CCVLog(@"np-bg: 时间条诊断 cls=%@ cfgW=%.1f cfgH=%.1f bounds=%@ scale=%.2f/%.2f kids=%lu",
+                       NSStringFromClass([timeView class]), cfgTimeW, cfgTimeH,
+                       NSStringFromCGRect(sub.bounds), sub.transform.a, sub.transform.d,
+                       (unsigned long)[sub subviews].count);
+            }
             // 原始尺寸（第一次记录，之后始终以它为基准）
             NSValue *ov = objc_getAssociatedObject(sub, &kNPTimeOrigSizeKey);
             CGSize orig = ov ? [ov CGSizeValue] : sub.bounds.size;
@@ -758,6 +791,17 @@ static void npApplyControlToView(UIView *cv, int idx) {
 // 强制点亮会把系统隐藏的状态指示（蓝色 AirPlay、"未在播放"文字）误显出来。
 // 匹配到时把详情写日志（每视图一次），便于按真实类名精确调整。
 static const char kNPRouteLoggedKey;
+
+// v0.1.78: 播放/暂停/上一曲/下一曲与右上角 AirPlay 按钮同为 MRUTransportButton。
+// 播放控制按钮全部位于 TransportControlsView 容器内；必须沿祖先链排除，
+// 否则它们会按 cfgShow[5]（输出设备开关）被随机隐藏，还会套用路由按钮的偏移。
+static BOOL npHasAncestor(UIView *v, NSString *fragment) {
+    for (UIView *p = v.superview; p; p = p.superview) {
+        if ([NSStringFromClass([p class]) containsString:fragment]) return YES;
+    }
+    return NO;
+}
+
 static void npScanRouteButtons(UIView *v, int depth) {
     if (!v || depth > 8) return;
     for (UIView *sub in [v subviews]) {
@@ -766,8 +810,10 @@ static void npScanRouteButtons(UIView *v, int depth) {
                           [c containsString:@"OutputDevice"] ||
                           [c containsString:@"RouteButton"] ||
                           [c containsString:@"RouteView"] ||
-                          // 右上角的 MRUTransportButton（含 Header 内 y<0 和播放条内 x>90 的）
-                          ([c containsString:@"MRUTransportButton"] && CGRectGetMinX(sub.frame) > 90);
+                          // v0.1.78: MRUTransportButton 只在"非播放控制容器"内才算路由按钮
+                          ([c containsString:@"MRUTransportButton"] &&
+                           !npHasAncestor(sub, @"TransportControlsView") &&
+                           CGRectGetMinX(sub.frame) > 90);
         if (isRouteBtn) {
             sub.hidden = !npWantVisible() || !cfgShow[5];
             npApplyOffsetToView(sub, 5); // v0.1.67: 输出设备按钮也支持位置偏移
@@ -1021,6 +1067,14 @@ static void np_layoutSubviewsIMP(id self, SEL _cmd) {
 static void np_timeLayoutIMP(id self, SEL _cmd) {
     if (gNPOrigTimeLayout) ((void (*)(id, SEL))gNPOrigTimeLayout)(self, _cmd);
     @try {
+        gNPTimeLayoutCount++;
+        static NSTimeInterval lastLog = 0;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - lastLog > 10) {
+            lastLog = now;
+            CCVLog(@"np-bg: timeLayout hook 已触发 %d 次 cls=%@",
+                   gNPTimeLayoutCount, NSStringFromClass([self class]));
+        }
         npRefreshCfg();
         npApplyTimeStyle((UIView *)self);
     } @catch (NSException *e) {}
