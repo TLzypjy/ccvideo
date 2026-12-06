@@ -670,9 +670,6 @@ static UIColor *npColorFromHex(NSString *hex) {
                             blue:(rgb & 0xFF) / 255.0 alpha:a];
 }
 
-// v0.1.77: MRUSlider 原始尺寸缓存——系统布局会反复重设 frame，必须记下原始值做基准，
-// 否则基于被改过的 frame 再缩放会越滚越大 / 直接被覆盖（用户报"长度粗细调了不生效"）。
-static const char kNPTimeOrigSizeKey;
 static NSTimeInterval gNPLastTimeDiag = 0; // v0.1.78: 时间条诊断日志节流
 static int gNPTimeLayoutCount = 0;         // v0.1.78: 时间控件 layout hook 触发次数
 
