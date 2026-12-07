@@ -162,6 +162,11 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
 @interface CCVideoNPContentView ()
 - (void)refreshConfig;
 - (void)updateLyrics;
+- (void)ccvStartWork;
+- (void)ccvStopWork;
+- (void)startVideo;
+- (void)pauseVideo;
+- (void)tickUIImpl;
 @end
 
 @implementation CCVideoNPContentView {
@@ -181,6 +186,8 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
 
     NSTimer *_uiTimer;
     NSTimer *_mediaTimer;
+    BOOL _ccvActive;       // v0.2.3: CC 可见/活跃时才让定时器与视频跑，收起即全停
+    BOOL _ccvEverOnWindow; // 曾上过窗才启用"离窗自停"兜底，避免初始未上窗误判
 
     BOOL _playing;
     NSString *_title;
@@ -298,13 +305,11 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
                                     (__bridge CFStringRef)CCVDarwinSettingsChanged,
                                     NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    _uiTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tickUI) userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:_uiTimer forMode:UITrackingRunLoopMode];
-    _mediaTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollMedia) userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:_mediaTimer forMode:UITrackingRunLoopMode];
-
     [self loadVideoBackground];
     [self pollMedia];
+    // v0.2.3: 默认拉起一次（兜底：万一 CC 生命周期钩子不转发，功能也不会全废）。
+    // 之后由 controlCenterWillPresent/DidDismiss、willBecomeActive/ResignActive 接管启停。
+    [self ccvStartWork];
     CCVLog(@"NP自绘: viewDidLoad 模块%d 歌词=%d 进度条=%.0fx%.0f", NP_MODULE_INDEX, _cfgLyricOn, _cfgTimeW, _cfgTimeH);
 }
 
@@ -322,10 +327,38 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     [CCVPrefs() setBool:NO forKey:@"NPSelfDrawnActive"];
     [CCVPrefs() synchronize];
     CCVPostDarwin(CCVDarwinSelfDrawnChanged);
-    [_uiTimer invalidate];
-    [_mediaTimer invalidate];
-    CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self);
+    // dealloc 里只做裸停机，不调 ccvStopWork（它会 CCVLog / 访问可能已清理的 self.view）
+    if (_uiTimer) { [_uiTimer invalidate]; _uiTimer = nil; }
+    if (_mediaTimer) { [_mediaTimer invalidate]; _mediaTimer = nil; }
     if (_videoPlayer) [_videoPlayer pause];
+    _ccvActive = NO;
+    CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self);
+}
+
+#pragma mark - v0.2.3 生命周期启停：CC 收起全停、展开全启（幂等）
+
+- (void)ccvStartWork {
+    if (_ccvActive) return;
+    _ccvActive = YES;
+    if (!_uiTimer) {
+        _uiTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(tickUI) userInfo:nil repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:_uiTimer forMode:UITrackingRunLoopMode];
+    }
+    if (!_mediaTimer) {
+        _mediaTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollMedia) userInfo:nil repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:_mediaTimer forMode:UITrackingRunLoopMode];
+    }
+    [self startVideo];
+    CCVLog(@"NP自绘: 激活(定时器+视频开)");
+}
+
+- (void)ccvStopWork {
+    if (!_ccvActive && !_uiTimer && !_mediaTimer) return;
+    _ccvActive = NO;
+    if (_uiTimer) { [_uiTimer invalidate]; _uiTimer = nil; }
+    if (_mediaTimer) { [_mediaTimer invalidate]; _mediaTimer = nil; }
+    [self pauseVideo]; // 暂停保留末帧当静态背景，不走 release 避免重建开销
+    CCVLog(@"NP自绘: 休眠(定时器+视频停)");
 }
 
 #pragma mark - 配置
@@ -491,7 +524,8 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     else [_playButton setTitle:_playing ? @"❚❚" : @"▶" forState:UIControlStateNormal];
 }
 
-- (void)tickUI {
+// v0.2.3: 原 tickUI 实现改名为 tickUIImpl，外层 tickUI 负责离窗自停判定。
+- (void)tickUIImpl {
     double t = [self currentElapsed];
     double ratio = (_duration > 0) ? MAX(0, MIN(1, t / _duration)) : 0;
     CGRect track = _trackView.frame;
@@ -653,10 +687,31 @@ static void npSettingsCallback(CFNotificationCenterRef center, void *observer,
     if (_videoPlayer) [_videoPlayer pause];
 }
 
-- (void)controlCenterWillPresent { [self startVideo]; }
-- (void)controlCenterDidDismiss { [self pauseVideo]; }
-- (void)willBecomeActive { [self startVideo]; }
-- (void)willResignActive { [self pauseVideo]; }
+// v0.2.3: CC 协议钩子 + UIKit 视图生命周期双保险——任一路径都走同一套幂等启停。
+- (void)controlCenterWillPresent { [self ccvStartWork]; }
+- (void)controlCenterDidDismiss { [self ccvStopWork]; }
+- (void)willBecomeActive { [self ccvStartWork]; }
+- (void)willResignActive { [self ccvStopWork]; }
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self ccvStartWork];
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [self ccvStopWork];
+}
+
+// 最后兜底：即使所有钩子都没转发，定时器触发时若视图已离开窗口，立即自停。
+- (void)tickUI {
+    if (self.view.window) {
+        _ccvEverOnWindow = YES;
+    } else if (_ccvEverOnWindow) {
+        [self ccvStopWork]; // 最后兜底：钩子没转发但视图已离窗
+        return;
+    }
+    [self tickUIImpl];
+}
 
 #pragma mark - 协议
 
